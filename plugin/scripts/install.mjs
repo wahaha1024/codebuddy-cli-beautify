@@ -4,9 +4,22 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { locatePackage, distPath, settingsPath, readSettings, writeSettings } from '../lib/locate.mjs';
+import {
+  locatePackage,
+  readPackageVersion,
+  distPath,
+  settingsPath,
+  updateSettings,
+} from '../lib/locate.mjs';
 import { applyTheme, inspect, PRESET_NAMES, PRESETS } from '../lib/theme.mjs';
-import { readConfig, writeConfig, configPath, LAYOUT_NAMES, STYLE_NAMES } from '../lib/config.mjs';
+import {
+  readConfig,
+  writeConfig,
+  setDisabledMarker,
+  configPath,
+  LAYOUT_NAMES,
+  STYLE_NAMES,
+} from '../lib/config.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const pluginRoot = path.resolve(here, '..');
@@ -41,18 +54,13 @@ function main() {
   }
 
   const pkg = locatePackage();
-  const version = JSON.parse(fs.readFileSync(path.join(pkg, 'package.json'), 'utf8')).version;
+  const version = readPackageVersion(pkg);
   const dist = distPath(pkg);
   const presetMeta = PRESETS[preset];
   const lines = [];
   lines.push(`codebuddy ${version}`);
   lines.push(`  package  ${pkg}`);
   lines.push(`  预设     ${presetMeta.label} (${preset}) · 布局=${layout} · 符号=${style}`);
-
-  if (!dryRun) {
-    writeConfig({ preset, layout, style });
-  }
-  lines.push(`  配置     ${dryRun ? '将写入' : '已写入'} ${configPath()}`);
 
   if (withTheme) {
     const before = inspect(dist, preset);
@@ -64,32 +72,34 @@ function main() {
       lines.push(`  主题     将应用 ${preset} 全主题配色（当前 ${before.patchedCount || 0}/6，dry-run）`);
     } else {
       const r = applyTheme(dist, { preset, force });
-      lines.push(`  主题     已应用 ${preset} 全主题配色${r.backup ? `（备份 ${path.basename(r.backup)}）` : ''}`);
+      lines.push(`  主题     已应用 ${preset} 全主题配色${r.backup ? `（备份 ${r.backup}）` : ''}`);
     }
   }
+
+  if (!dryRun) {
+    setDisabledMarker(false);
+    writeConfig({ enabled: true, preset, layout, style });
+  }
+  lines.push(`  配置     ${dryRun ? '将写入' : '已写入'} ${configPath()}`);
 
   if (withStatus) {
     if (!fs.existsSync(statusbar)) throw new Error(`缺少 ${statusbar}`);
     const cmd = `"${process.execPath}" "${statusbar}"`;
     const settingsFile = settingsPath();
-    const settings = readSettings();
-    const backup = settingsFile + '.bak-beautify';
     if (!dryRun) {
-      if (fs.existsSync(settingsFile) && !fs.existsSync(backup)) fs.copyFileSync(settingsFile, backup);
-      // 6 个主题都已适配，保留用户当前选择。
-      if (!settings.theme) settings.theme = 'dark';
-      settings.statusLine = { type: 'command', command: cmd, padding: 0 };
-      if (settings.showTokensCounter === undefined) settings.showTokensCounter = true;
-      if (settings.showContextUsage === undefined) settings.showContextUsage = true;
-      if (settings.showTurnDuration === undefined) settings.showTurnDuration = true;
-      writeSettings(settings);
+      updateSettings((settings) => {
+        // 不覆盖用户原有的 theme（保留 auto/light/dark 选择）与原生计数器偏好
+        const prevSl = settings.statusLine && typeof settings.statusLine === 'object' ? settings.statusLine : {};
+        settings.statusLine = { ...prevSl, type: 'command', command: cmd, padding: 0 };
+        return settings;
+      }, { backup: true });
     }
     lines.push(`  状态栏   ${dryRun ? '将写入' : '已写入'} ${settingsFile}`);
     lines.push(`           ${cmd}`);
   }
 
   lines.push('');
-  lines.push('生效方式：新开一个 codebuddy 会话。终端需支持真彩且环境里没有 NO_COLOR。');
+  lines.push('生效方式：新开一个 codebuddy 会话。Apple Terminal 会自动降级 256 色；真彩终端效果最佳。');
   lines.push(`切换配置：node "${path.join(here, 'configure.mjs')}" --preset qingci --layout hud --style nerd`);
   process.stdout.write(lines.join('\n') + '\n');
 }

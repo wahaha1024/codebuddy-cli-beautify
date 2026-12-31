@@ -3,7 +3,7 @@ name: beautify
 description: 给 CodeBuddy CLI 打上 4 套预设配色（Obsidian 曜石紫 / 青瓷 Qingci / Warm 暖炭暖纸 / Night Blue 夜蓝）与 1~3 行 OMP 风格 HUD / Powerline 状态栏；也用于切换预设、切换布局、开关状态栏模块、安装 Nerd Font 字体、体检和卸载。当用户说“美化 codebuddy”“换配色”“切换青瓷主题”“切换状态栏布局”“状态栏不显示”“还原主题”时使用。
 ---
 
-# CodeBuddy CLI 美化（v2.0.1）
+# CodeBuddy CLI 美化（v2.1.0）
 
 插件自带 `SessionStart` 钩子：**已安装即自动生效**。每次会话启动时，`scripts/ensure.mjs` 会按 `~/.codebuddy/beautify.json` 中的预设检测 `dist/codebuddy.js` 里的 6 个主题补丁是否齐全，并在插件升级换 cache 目录时自动校正 `statusLine` 路径。
 

@@ -1,17 +1,29 @@
 #!/usr/bin/env node
-// SessionStart 钩子：确保 codebuddy 当前预设的主题补丁与 statusLine 路径在位。
-// 已打补丁时静默退出；未打补丁或预设不一致时跑一次完整安装（按 beautify.json 预设）。
-// 只输出一行结果，避免污染会话上下文。
+// SessionStart 钩子：确保 codebuddy 当前预设的主题补丁与本插件 statusLine 路径在位。
+// - 已卸载/停用时静默退出，绝不自动重装；
+// - 仅校正本插件旧版本缓存的 statusLine 路径，绝不劫持用户自定义 statusLine；
+// - 仅在需要提示用户时输出 JSON { suppressOutput: true, systemMessage }，避免污染模型上下文。
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
-import { locatePackage, distPath, readSettings, writeSettings } from '../lib/locate.mjs';
+import {
+  locatePackage,
+  distPath,
+  updateSettings,
+  isOwnStatusLine,
+} from '../lib/locate.mjs';
 import { inspect } from '../lib/theme.mjs';
-import { readConfig } from '../lib/config.mjs';
+import { readConfig, isAutoEnsureDisabled } from '../lib/config.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 
+function notifyUser(message) {
+  process.stdout.write(JSON.stringify({ suppressOutput: true, systemMessage: message }) + '\n');
+}
+
 function main() {
+  if (isAutoEnsureDisabled()) return;
+
   let pkg;
   try {
     pkg = locatePackage();
@@ -22,31 +34,36 @@ function main() {
   const dist = distPath(pkg);
   const state = inspect(dist, cfg.preset);
   if (!state.ok) {
-    process.stdout.write(`[beautify] 跳过：dist 结构不匹配（${state.reason}）\n`);
+    notifyUser(`[beautify] 跳过：dist 结构不匹配（${state.reason}）`);
     return;
   }
+
   if (state.patched) {
-    // 补丁在位，但插件升级会换 cache 目录，statusLine 指过去就失效了，顺手校正。
+    // 补丁在位：仅当现有 statusLine 明确属于本插件且指向旧 cache 目录时才校正，避免误伤自定义 statusLine 或 --no-statusline
     try {
-      const settings = readSettings();
       const want = `"${process.execPath}" "${path.join(here, '..', 'lib', 'statusbar.cjs')}"`;
-      if (!settings.statusLine || settings.statusLine.command !== want) {
-        settings.statusLine = { type: 'command', command: want, padding: 0 };
-        writeSettings(settings);
-      }
-    } catch {
-      /* settings 读不了就算了 */
+      updateSettings((settings) => {
+        const curCmd = settings.statusLine && settings.statusLine.command;
+        if (!isOwnStatusLine(curCmd) || curCmd === want) return null;
+        settings.statusLine = { ...settings.statusLine, type: 'command', command: want };
+        return settings;
+      }, { backup: true });
+    } catch (err) {
+      notifyUser(`[beautify] 跳过校正 statusLine：${err.message}`);
     }
     return;
   }
+
   try {
     execFileSync(process.execPath, [path.join(here, 'install.mjs'), '--preset', cfg.preset], {
-      stdio: 'ignore',
+      stdio: ['ignore', 'ignore', 'pipe'],
+      encoding: 'utf8',
       timeout: 25000,
     });
-    process.stdout.write(`[beautify] 已应用 ${cfg.preset} 配色与 HUD 状态栏，重启 codebuddy 后生效\n`);
+    notifyUser(`[beautify] 已应用 ${cfg.preset} 配色与 HUD 状态栏，重启 codebuddy 后生效`);
   } catch (err) {
-    process.stdout.write(`[beautify] 安装失败：${err.message}\n`);
+    const detail = (err && err.stderr ? String(err.stderr).trim() : '') || (err && err.message) || '未知错误';
+    notifyUser(`[beautify] 自动安装失败：${detail.split(/\r?\n/)[0]}`);
   }
 }
 

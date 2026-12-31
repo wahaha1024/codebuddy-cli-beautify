@@ -1,6 +1,6 @@
 {
   "name": "codebuddy-cli-beautify",
-  "version": "2.0.2",
+  "version": "2.1.0",
   "private": true,
   "type": "module",
   "description": "4 套预设配色（Obsidian/青瓷/暖炭/夜蓝）+ 多行 OMP 风格 HUD / Powerline 状态栏，一键美化 CodeBuddy CLI",

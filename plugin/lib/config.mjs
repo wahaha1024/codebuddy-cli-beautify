@@ -1,4 +1,4 @@
-// 读写 ~/.codebuddy/beautify.json 配置（预设主题、HUD 布局、符号风格、模块开关）
+// 读写 ~/.codebuddy/beautify.json 配置（预设主题、HUD 布局、符号风格、模块开关与停用标记）
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
@@ -12,6 +12,7 @@ export const LAYOUT_NAMES = ['hud', 'powerline', 'compact'];
 export const STYLE_NAMES = ['nerd', 'unicode', 'ascii'];
 
 export const DEFAULT_CONFIG = {
+  enabled: true,
   preset: 'obsidian',
   layout: 'hud',
   style: 'unicode',
@@ -25,14 +26,54 @@ export const DEFAULT_CONFIG = {
   showCache: true,
 };
 
+export function configDir() {
+  return process.env.CODEBUDDY_CONFIG_DIR || path.join(os.homedir(), '.codebuddy');
+}
+
 export function configPath() {
-  const base = process.env.CODEBUDDY_CONFIG_DIR || path.join(os.homedir(), '.codebuddy');
-  return path.join(base, 'beautify.json');
+  return path.join(configDir(), 'beautify.json');
+}
+
+export function disabledMarkerPath() {
+  return path.join(configDir(), '.beautify-disabled');
+}
+
+export function isAutoEnsureDisabled() {
+  if (fs.existsSync(disabledMarkerPath())) return true;
+  try {
+    const raw = JSON.parse(fs.readFileSync(configPath(), 'utf8'));
+    if (raw && raw.enabled === false) return true;
+  } catch { /* ignore */ }
+  return false;
+}
+
+export function setDisabledMarker(disabled) {
+  const p = disabledMarkerPath();
+  if (disabled) {
+    fs.mkdirSync(path.dirname(p), { recursive: true });
+    atomicWriteFile(p, JSON.stringify({ disabledAt: new Date().toISOString() }) + '\n');
+  } else {
+    try { fs.rmSync(p, { force: true }); } catch { /* ignore */ }
+  }
+}
+
+export function atomicWriteFile(filePath, content) {
+  const dir = path.dirname(filePath);
+  fs.mkdirSync(dir, { recursive: true });
+  const tmp = path.join(dir, `.${path.basename(filePath)}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`);
+  fs.writeFileSync(tmp, content);
+  try {
+    fs.renameSync(tmp, filePath);
+  } catch (err) {
+    try { fs.rmSync(tmp, { force: true }); } catch { /* ignore */ }
+    throw err;
+  }
 }
 
 export function normalizeConfig(raw = {}) {
   const out = { ...DEFAULT_CONFIG };
   if (raw && typeof raw === 'object') {
+    if (typeof raw.enabled === 'boolean') out.enabled = raw.enabled;
     if (PRESET_NAMES.includes(raw.preset)) out.preset = raw.preset;
     if (LAYOUT_NAMES.includes(raw.layout)) out.layout = raw.layout;
     if (STYLE_NAMES.includes(raw.style)) out.style = raw.style;
@@ -58,7 +99,6 @@ export function readConfig() {
 export function writeConfig(partial) {
   const p = configPath();
   const merged = normalizeConfig({ ...readConfig(), ...partial });
-  fs.mkdirSync(path.dirname(p), { recursive: true });
-  fs.writeFileSync(p, JSON.stringify(merged, null, 2) + '\n');
+  atomicWriteFile(p, JSON.stringify(merged, null, 2) + '\n');
   return merged;
 }

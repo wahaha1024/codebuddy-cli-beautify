@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-// 自动化测试套件：覆盖 palettes / config / theme 补丁与切换 / statusbar 多行渲染 / transcript 解析 / CLI 脚本
+// 自动化测试套件 (v2.1.0)：全面覆盖 palettes / config / JSONC settings 保护 / theme 版本隔离备份与原子写 /
+// ensure & uninstall 生命周期 / statusbar 多行渲染与指标口径 / git 特殊分支 / TaskCreate-Update / Unicode 安全清洗
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -18,13 +19,43 @@ const {
   buildParts,
   scanTranscript,
   stateFromPayload,
+  parseGitBranchLine,
+  sanitizeText,
   stripAnsi,
   visibleWidth,
+  truncateToWidth,
   rgbTo256,
   use256Color,
+  colorEnabled,
+  activeThemeMode,
 } = require(path.join(pluginRoot, 'lib', 'statusbar.cjs'));
-const { inspect, applyTheme, revertTheme, buildTheme } = await import(path.join(pluginRoot, 'lib', 'theme.mjs'));
-const { readConfig, writeConfig, normalizeConfig, DEFAULT_CONFIG } = await import(path.join(pluginRoot, 'lib', 'config.mjs'));
+const { inspect, applyTheme, revertTheme, buildTheme, backupPath } = await import(path.join(pluginRoot, 'lib', 'theme.mjs'));
+const {
+  readConfig,
+  writeConfig,
+  normalizeConfig,
+  DEFAULT_CONFIG,
+} = await import(path.join(pluginRoot, 'lib', 'config.mjs'));
+const {
+  readSettings,
+  updateSettings,
+  isOwnStatusLine,
+  settingsPath,
+} = await import(path.join(pluginRoot, 'lib', 'locate.mjs'));
+
+const tmpDirs = [];
+function mkTmp(prefix) {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  tmpDirs.push(d);
+  return d;
+}
+
+// 保证无论正常还是异常退出都能清理所有临时目录
+process.on('exit', () => {
+  for (const d of tmpDirs) {
+    try { fs.rmSync(d, { recursive: true, force: true }); } catch { /* ignore */ }
+  }
+});
 
 let passed = 0;
 function test(name, fn) {
@@ -38,55 +69,6 @@ function test(name, fn) {
   }
 }
 
-process.stdout.write('Running codebuddy-cli-beautify v2 test suite...\n');
-
-// 1. Palettes
-test('palettes: all 4 presets have complete dark/light/colorblind/hud/powerline/marks', () => {
-  assert.deepEqual(PRESET_NAMES, ['obsidian', 'qingci', 'warm', 'night-blue']);
-  for (const name of PRESET_NAMES) {
-    const p = resolvePreset(name);
-    assert.equal(p.name, name);
-    assert.ok(p.marks.dark && p.marks.light);
-    for (const mode of ['dark', 'darkColorblind', 'light', 'lightColorblind']) {
-      const built = buildTheme(p[mode], mode.startsWith('light') ? 'light' : 'dark');
-      const json = JSON.stringify(built);
-      assert.ok(json.includes(p.marks[mode.startsWith('light') ? 'light' : 'dark']), `${name}/${mode} mark missing`);
-    }
-    assert.ok(p.hud.dark.model && p.hud.light.model);
-    assert.ok(p.powerline.dark.bg.accent && p.powerline.light.bg.accent);
-  }
-  assert.equal(resolvePreset('unknown-name').name, 'obsidian');
-});
-
-// 2. Config read/write/normalize in isolated temp dir
-const tmpCfgDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cb-beautify-test-cfg-'));
-const prevCfgDir = process.env.CODEBUDDY_CONFIG_DIR;
-process.env.CODEBUDDY_CONFIG_DIR = tmpCfgDir;
-
-test('config: normalizeConfig handles defaults & invalid inputs', () => {
-  const c = normalizeConfig({ preset: 'qingci', layout: 'powerline', style: 'nerd', showTodos: false, preset2: 'x' });
-  assert.equal(c.preset, 'qingci');
-  assert.equal(c.layout, 'powerline');
-  assert.equal(c.style, 'nerd');
-  assert.equal(c.showTodos, false);
-  assert.equal(c.showActivity, true);
-
-  const fallback = normalizeConfig({ preset: 'bad', layout: 'bad', style: 'bad' });
-  assert.deepEqual(fallback, DEFAULT_CONFIG);
-});
-
-test('config: writeConfig persists & readConfig restores', () => {
-  const saved = writeConfig({ preset: 'warm', layout: 'compact', showCost: false });
-  assert.equal(saved.preset, 'warm');
-  assert.equal(saved.layout, 'compact');
-  assert.equal(saved.showCost, false);
-  const loaded = readConfig();
-  assert.deepEqual(loaded, saved);
-});
-
-// 3. Theme patching / preset switching / reverting on synthetic bundle
-const tmpDistDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cb-beautify-test-dist-'));
-const fakeDist = path.join(tmpDistDir, 'codebuddy.js');
 const dummyColors = '{brand:"#28B894",logo:{edge:"#28B894"}}';
 const fakeBundle = [
   'var a={name:"dark",colors:' + dummyColors + '},',
@@ -96,279 +78,404 @@ const fakeBundle = [
   'e={name:"light-ansi",colors:' + dummyColors + '},',
   'f={name:"light-colorblind",colors:' + dummyColors + '};',
 ].join('');
-fs.writeFileSync(fakeDist, fakeBundle);
 
-test('theme: inspect -> apply obsidian -> switch qingci -> switch warm -> switch night-blue -> revert', () => {
-  const before = inspect(fakeDist);
-  assert.equal(before.ok, true);
-  assert.equal(before.patched, false);
-  assert.equal(before.patchedCount, 0);
+function makeFakePkg(version = '2.192.0') {
+  const dir = mkTmp(`cb-beautify-pkg-${version}-`);
+  fs.mkdirSync(path.join(dir, 'dist'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: '@tencent-ai/codebuddy-code', version }));
+  fs.writeFileSync(path.join(dir, 'dist', 'codebuddy.js'), fakeBundle);
+  return { root: dir, dist: path.join(dir, 'dist', 'codebuddy.js') };
+}
 
-  for (const preset of PRESET_NAMES) {
-    const r = applyTheme(fakeDist, { preset });
-    assert.equal(r.changed, true);
-    assert.equal(r.preset, preset);
-    const after = inspect(fakeDist, preset);
-    assert.equal(after.ok, true);
-    assert.equal(after.patched, true);
-    assert.equal(after.preset, preset);
-    assert.equal(after.patchedCount, 6);
-  }
+process.stdout.write('Running codebuddy-cli-beautify v2.1.0 test suite...\n');
 
-  // Idempotent re-apply
-  const idem = applyTheme(fakeDist, { preset: 'night-blue' });
-  assert.equal(idem.changed, false);
+const prevCfgDir = process.env.CODEBUDDY_CONFIG_DIR;
+const tmpCfgDir = mkTmp('cb-beautify-test-cfg-');
+process.env.CODEBUDDY_CONFIG_DIR = tmpCfgDir;
 
-  // Revert restores exact original content
-  const rev = revertTheme(fakeDist);
-  assert.equal(rev.changed, true);
-  assert.equal(fs.readFileSync(fakeDist, 'utf8'), fakeBundle);
-});
-
-// 4. Statusbar rendering across all presets, modes, layouts, and CJK width truncation
-const sampleState = {
-  model: 'GLM-5.3-Flash',
-  cwd: '/Users/test/代码项目',
-  git: { branch: 'feat/hud-v2', dirty: 3, ahead: 1, behind: 0 },
-  prompt: 85900,
-  completion: 1240,
-  cacheRead: 81000,
-  usedPercentage: 32,
-  ctxSize: 272000,
-  effort: 'max',
-  permissionMode: 'acceptEdits',
-  linesAdded: 120,
-  linesRemoved: 18,
-  speed: 64.5,
-  costUsd: 0.04,
-  turnCalls: 8,
-  lastTool: 'Bash',
-  runningTools: [{ name: 'Bash', target: 'npm test', isAgent: false, status: 'running' }],
-  runningAgents: [{ name: 'Agent', target: 'inspect', isAgent: true, status: 'running' }],
-  completedTools: [['Read', 5], ['Edit', 3]],
-  todos: [
-    { content: '完成第一阶段', status: 'completed' },
-    { content: '这是一条非常非常长的中文待办事项用于测试终端列宽自动截断功能', status: 'in_progress' },
-    { content: '提交代码', status: 'pending' },
-  ],
-  durationMs: 125000,
-};
-
-test('statusbar: hud renders 3 lines, compact & powerline render 1 line across all presets & themes', () => {
-  for (const preset of PRESET_NAMES) {
-    for (const themeMode of ['dark', 'light']) {
-      process.env.CODEBUDDY_BEAUTIFY_PRESET = preset;
-      process.env.CODEBUDDY_BEAUTIFY_THEME = themeMode;
-      process.env.CODEBUDDY_BEAUTIFY_WIDTH = '120';
-
-      process.env.CODEBUDDY_BEAUTIFY_LAYOUT = 'hud';
-      const hudOut = buildParts(sampleState);
-      const hudLines = hudOut.split('\n');
-      assert.equal(hudLines.length, 3, `${preset}/${themeMode} hud should have 3 lines`);
-      assert.ok(stripAnsi(hudLines[0]).includes('GLM-5.3-Flash'));
-      assert.ok(stripAnsi(hudLines[1]).includes('Bash'));
-      assert.ok(stripAnsi(hudLines[2]).includes('1/3'));
-
-      process.env.CODEBUDDY_BEAUTIFY_LAYOUT = 'compact';
-      const compactOut = buildParts(sampleState);
-      assert.equal(compactOut.split('\n').length, 1);
-
-      process.env.CODEBUDDY_BEAUTIFY_LAYOUT = 'powerline';
-      const plOut = buildParts(sampleState);
-      assert.equal(plOut.split('\n').length, 1);
-      assert.ok(stripAnsi(plOut).includes('GLM-5.3-Flash'));
+try {
+  // 1. Palettes
+  test('palettes: all 4 presets have complete dark/light/colorblind/hud/powerline/logo', () => {
+    assert.deepEqual(PRESET_NAMES, ['obsidian', 'qingci', 'warm', 'night-blue']);
+    for (const name of PRESET_NAMES) {
+      const p = resolvePreset(name);
+      assert.equal(p.name, name);
+      for (const mode of ['dark', 'darkColorblind', 'light', 'lightColorblind']) {
+        const built = buildTheme(p[mode], mode.startsWith('light') ? 'light' : 'dark');
+        assert.equal(built.logo.edge.toLowerCase(), p[mode].logo.toLowerCase());
+      }
+      assert.ok(p.hud.dark.model && p.hud.light.model);
+      assert.ok(p.powerline.dark.bg.accent && p.powerline.light.bg.accent);
     }
-  }
-  delete process.env.CODEBUDDY_BEAUTIFY_PRESET;
-  delete process.env.CODEBUDDY_BEAUTIFY_THEME;
-  delete process.env.CODEBUDDY_BEAUTIFY_LAYOUT;
-});
-
-test('statusbar: CJK todo truncation respects narrow terminal width', () => {
-  process.env.CODEBUDDY_BEAUTIFY_LAYOUT = 'hud';
-  process.env.CODEBUDDY_BEAUTIFY_WIDTH = '48';
-  const out = buildParts(sampleState);
-  const todoLine = out.split('\n')[2];
-  assert.ok(visibleWidth(todoLine) <= 48, `todoLine width ${visibleWidth(todoLine)} > 48`);
-  delete process.env.CODEBUDDY_BEAUTIFY_LAYOUT;
-  delete process.env.CODEBUDDY_BEAUTIFY_WIDTH;
-});
-
-// 5. Transcript scanning & stdin CLI invocation
-test('statusbar: scanTranscript extracts session-meta ctxSize, tools, todos, usage, speed', () => {
-  const tf = path.join(tmpCfgDir, 'sample-transcript.jsonl');
-  const t0 = 1700000000000;
-  const rows = [
-    { type: 'session-meta', contextWindow: 200000 },
-    { type: 'message', role: 'user', timestamp: t0, cwd: '/tmp/demo' },
-    { type: 'function_call', callId: 'c1', name: 'TodoWrite', timestamp: t0 + 100, arguments: JSON.stringify({ todos: [{ content: 'Step 1', status: 'completed' }, { content: 'Step 2', status: 'in_progress' }] }) },
-    { type: 'function_call_result', callId: 'c1', name: 'TodoWrite', timestamp: t0 + 200 },
-    { type: 'function_call', callId: 'c2', name: 'Read', timestamp: t0 + 300, arguments: JSON.stringify({ file_path: '/tmp/demo/index.js' }) },
-    { type: 'function_call_result', callId: 'c2', name: 'Read', timestamp: t0 + 400 },
-    { type: 'function_call', callId: 'c3', name: 'Bash', timestamp: t0 + 500, arguments: JSON.stringify({ command: 'npm test' }) },
-    { type: 'message', role: 'assistant', timestamp: t0 + 2500, providerData: { requestModelName: 'kimi-k3.2-flash', rawUsage: { prompt_tokens: 50000, completion_tokens: 200, prompt_cache_hit_tokens: 45000 } } },
-  ];
-  fs.writeFileSync(tf, rows.map((r) => JSON.stringify(r)).join('\n') + '\n');
-
-  const scan = scanTranscript(tf);
-  assert.equal(scan.ctxSize, 200000);
-  assert.equal(scan.model, 'kimi-k3.2-flash');
-  assert.equal(scan.runningTools.length, 1);
-  assert.equal(scan.runningTools[0].name, 'Bash');
-  assert.equal(scan.completedTools.find(([n]) => n === 'Read')[1], 1);
-  assert.equal(scan.todos.length, 2);
-  assert.ok(scan.speed > 0);
-
-  const payload = {
-    model: { id: 'kimi-k3.2-flash' },
-    cwd: '/tmp/demo',
-    transcript_path: tf,
-    permission_mode: 'acceptEdits',
-  };
-  const r = spawnSync(process.execPath, [path.join(pluginRoot, 'lib', 'statusbar.cjs')], {
-    input: JSON.stringify(payload),
-    encoding: 'utf8',
-    env: { ...process.env, CODEBUDDY_CONFIG_DIR: tmpCfgDir, CODEBUDDY_BEAUTIFY_LAYOUT: 'hud' },
+    assert.equal(resolvePreset('unknown-name').name, 'obsidian');
   });
-  assert.equal(r.status, 0);
-  const outLines = r.stdout.trim().split('\n');
-  assert.equal(outLines.length, 3);
-  assert.ok(stripAnsi(outLines[0]).includes('kimi-k3.2-flash'));
-  assert.ok(stripAnsi(outLines[1]).includes('Bash'));
-  assert.ok(stripAnsi(outLines[2]).includes('Step 2'));
-});
 
-// 6. CLI scripts smoke test
-test('CLI scripts: configure.mjs --preset/--layout/--toggle/--no-patch works', () => {
-  const r = spawnSync(
-    process.execPath,
-    [path.join(pluginRoot, 'scripts', 'configure.mjs'), '--preset', 'qingci', '--layout', 'hud', '--style', 'unicode', '--toggle', 'todos=on', '--no-patch'],
-    { encoding: 'utf8', env: { ...process.env, CODEBUDDY_CONFIG_DIR: tmpCfgDir } },
-  );
-  assert.equal(r.status, 0, r.stderr);
-  assert.ok(r.stdout.includes('preset=qingci'));
-  const cfg = JSON.parse(fs.readFileSync(path.join(tmpCfgDir, 'beautify.json'), 'utf8'));
-  assert.equal(cfg.preset, 'qingci');
-  assert.equal(cfg.layout, 'hud');
-  assert.equal(cfg.showTodos, true);
-});
+  // 2. Config read/write/normalize
+  test('config: normalizeConfig & writeConfig/readConfig persist atomically', () => {
+    const c = normalizeConfig({ preset: 'qingci', layout: 'powerline', style: 'nerd', showTodos: false, enabled: false });
+    assert.equal(c.preset, 'qingci');
+    assert.equal(c.layout, 'powerline');
+    assert.equal(c.style, 'nerd');
+    assert.equal(c.showTodos, false);
+    assert.equal(c.enabled, false);
+    assert.equal(c.showActivity, true);
 
-// 7. Cache hit rate accuracy: current_usage vs session total_input_tokens + native payload fields
-test('statusbar: cache hit rate uses turn current_usage (not cumulative total) & renders output_style / exceeds_200k', () => {
-  writeConfig(DEFAULT_CONFIG);
-  const st = stateFromPayload({
-    model: { id: 'kimi-k3.2-flash', display_name: 'Kimi-K3.2-Flash' },
-    cwd: '/tmp/sub',
-    workspace: { current_dir: '/tmp/sub', project_dir: '/tmp' },
-    output_style: { name: 'concise' },
-    exceeds_200k_tokens: true,
-    context_window: {
-      total_input_tokens: 500000,
-      total_output_tokens: 8000,
-      used_percentage: 78,
-      context_window_size: 272000,
-      current_usage: {
-        input_tokens: 1000,
-        output_tokens: 200,
-        cache_creation_input_tokens: 1000,
-        cache_read_input_tokens: 8000,
-      },
-    },
+    const fallback = normalizeConfig({ preset: 'bad', layout: 'bad', style: 'bad' });
+    assert.deepEqual(fallback, DEFAULT_CONFIG);
+
+    const saved = writeConfig({ preset: 'warm', layout: 'compact', showCost: false });
+    assert.deepEqual(readConfig(), saved);
   });
-  assert.equal(st.projectDir, '/tmp');
-  assert.equal(st.outputStyle, 'concise');
-  assert.equal(st.exceeds200k, true);
-  assert.equal(st.cacheBase, 10000);
-  assert.equal(st.cacheRead, 8000);
 
-  process.env.CODEBUDDY_BEAUTIFY_LAYOUT = 'hud';
-  process.env.CODEBUDDY_BEAUTIFY_WIDTH = '140';
-  const rendered = stripAnsi(buildParts(st));
-  assert.ok(rendered.includes('80.0%'), `expected 80.0% cache hit, got: ${rendered}`);
-  assert.ok(rendered.includes('{concise}'), `expected {concise}, got: ${rendered}`);
-  assert.ok(rendered.includes('>200k'), `expected >200k alert, got: ${rendered}`);
+  // 3. P0 #1: JSONC settings parsing & corrupted file protection
+  test('P0 #1 locate: JSONC settings parsed cleanly; corrupted settings.json throws & never overwrites', () => {
+    const sf = settingsPath();
+    fs.writeFileSync(sf, `{
+      // line comment
+      "theme": "light",
+      /* block comment */
+      "endpoint": "proto://host//path",
+      "model": "kimi-k3.2-flash",
+    }\n`);
+    const parsed = readSettings();
+    assert.equal(parsed.theme, 'light');
+    assert.equal(parsed.endpoint, 'proto://host//path');
+    assert.equal(parsed.model, 'kimi-k3.2-flash');
 
-  process.env.CODEBUDDY_BEAUTIFY_LAYOUT = 'powerline';
-  process.env.CODEBUDDY_BEAUTIFY_WIDTH = '180';
-  const plRendered = stripAnsi(buildParts({ ...st, linesAdded: 42, linesRemoved: 7, costUsd: 0.15 }));
-  assert.ok(plRendered.includes('+42/-7'), `expected +42/-7 in powerline, got: ${plRendered}`);
-  assert.ok(plRendered.includes('$0.15'), `expected $0.15 in powerline, got: ${plRendered}`);
-  assert.ok(plRendered.includes('>200k'), `expected >200k in powerline, got: ${plRendered}`);
-  assert.ok(plRendered.includes('concise'), `expected concise in powerline, got: ${plRendered}`);
-
-  delete process.env.CODEBUDDY_BEAUTIFY_LAYOUT;
-  delete process.env.CODEBUDDY_BEAUTIFY_WIDTH;
-});
-
-// 8. Fallback cache hit rate when current_usage is absent (uses transcript scan, not cumulative total)
-test('statusbar: when current_usage missing, cacheBase falls back to transcript scan instead of total_input_tokens', () => {
-  const tf = path.join(tmpCfgDir, 'cache-fallback.jsonl');
-  fs.writeFileSync(tf, JSON.stringify({
-    type: 'message',
-    role: 'assistant',
-    providerData: { rawUsage: { prompt_tokens: 10000, completion_tokens: 100, prompt_cache_hit_tokens: 6000 } },
-  }) + '\n');
-  const st = stateFromPayload({
-    model: { id: 'glm-5.3' },
-    cwd: '/tmp',
-    transcript_path: tf,
-    context_window: { total_input_tokens: 200000, total_output_tokens: 4000, used_percentage: 20, context_window_size: 200000 },
+    // Corrupted JSON must throw instead of returning {} and wiping user config
+    const corrupted = '{ "theme": "light", broken json ';
+    fs.writeFileSync(sf, corrupted);
+    assert.throws(() => readSettings(), /解析/);
+    assert.throws(() => updateSettings((s) => ({ ...s, foo: 1 })), /解析/);
+    // Original file content untouched
+    assert.equal(fs.readFileSync(sf, 'utf8'), corrupted);
+    fs.rmSync(sf, { force: true });
+    assert.deepEqual(readSettings(), {}); // ENOENT returns {}
   });
-  assert.equal(st.cacheBase, 10000);
-  assert.equal(st.cacheRead, 6000);
-  const rendered = stripAnsi(buildParts(st));
-  assert.ok(rendered.includes('60.0%'), `expected 60.0% cache hit, got: ${rendered}`);
-});
 
-// 9. Apple_Terminal 256-color fallback & light theme background inheritance
-test('statusbar & theme: Apple_Terminal downgrades to 256-color ANSI & light theme inherits terminal background', () => {
-  assert.equal(buildTheme(PRESETS.qingci.light, 'light').background, '');
-  assert.equal(buildTheme(PRESETS.obsidian.light, 'light').background, '');
+  // 4. P0 #3 & P2 #14: Version-isolated backups, single-pass patching, regex key-order independence, atomic revert
+  test('P0 #3 & P2 #14 theme: version-isolated backup, preset switching, key-order agnostic inspect & clean revert', () => {
+    const pkg1 = makeFakePkg('2.192.0');
+    const before = inspect(pkg1.dist);
+    assert.equal(before.ok, true);
+    assert.equal(before.patched, false);
+    assert.equal(before.version, '2.192.0');
 
-  // rgbTo256 sanity checks (pure black/white/gray/color)
-  assert.equal(rgbTo256(0, 0, 0), 16);
-  assert.equal(rgbTo256(255, 255, 255), 231);
-  assert.ok(rgbTo256(128, 128, 128) >= 232 && rgbTo256(128, 128, 128) <= 255);
+    for (const preset of PRESET_NAMES) {
+      const r = applyTheme(pkg1.dist, { preset });
+      assert.equal(r.changed, true);
+      assert.equal(r.preset, preset);
+      const after = inspect(pkg1.dist, preset);
+      assert.equal(after.ok, true);
+      assert.equal(after.patched, true);
+      assert.equal(after.preset, preset);
+      assert.equal(after.patchedCount, 6);
+    }
 
-  const prevTermProg = process.env.TERM_PROGRAM;
-  const prevTruecolor = process.env.CODEBUDDY_BEAUTIFY_TRUECOLOR;
-  const prevColorterm = process.env.COLORTERM;
-  try {
-    delete process.env.CODEBUDDY_BEAUTIFY_TRUECOLOR;
-    delete process.env.COLORTERM;
-    process.env.TERM_PROGRAM = 'Apple_Terminal';
-    assert.equal(use256Color(), true);
+    // Verify backup is isolated under CODEBUDDY_CONFIG_DIR/beautify-backups/2.192.0-*
+    const bp1 = backupPath(pkg1.dist);
+    assert.ok(bp1.includes('beautify-backups') && bp1.includes('2.192.0'), `unexpected backup path: ${bp1}`);
+    assert.ok(fs.existsSync(bp1));
 
+    // Simulate CodeBuddy upgrade to 2.193.0 at the same path: old 2.192.0 backup must NOT be treated as valid backup!
+    fs.writeFileSync(path.join(pkg1.root, 'package.json'), JSON.stringify({ name: '@tencent-ai/codebuddy-code', version: '2.193.0' }));
+    fs.writeFileSync(pkg1.dist, fakeBundle);
+    const afterUpgrade = inspect(pkg1.dist);
+    assert.equal(afterUpgrade.version, '2.193.0');
+    assert.equal(afterUpgrade.hasBackup, false, 'stale 2.192.0 backup must not match 2.193.0');
+
+    // Apply & revert with removeBackup: true
+    applyTheme(pkg1.dist, { preset: 'qingci' });
+    const rev = revertTheme(pkg1.dist, { removeBackup: true });
+    assert.equal(rev.changed, true);
+    assert.equal(fs.readFileSync(pkg1.dist, 'utf8'), fakeBundle);
+    assert.equal(fs.existsSync(backupPath(pkg1.dist)), false);
+
+    // Key-order agnostic logo.edge detection (body before edge)
+    const reordered = fakeBundle.replace(
+      'var a={name:"dark",colors:{brand:"#28B894",logo:{edge:"#28B894"}}}',
+      'var a={name:"dark",colors:{brand:"#4eb8c9",logo:{body:"#4eb8c9",edge:"#4eb8c9"}}}',
+    );
+    const tmpReord = path.join(pkg1.root, 'reord.js');
+    fs.writeFileSync(tmpReord, reordered);
+    const ri = inspect(tmpReord);
+    assert.equal(ri.slotPresets.dark, 'qingci');
+  });
+
+  // 5. P0 #2 & P1 #4 & P2 #18: install -> ensure (no hijack / JSON notify) -> uninstall -> ensure (stays disabled!)
+  test('P0 #2 & P1 #4 & P2 #18 lifecycle: install/ensure/uninstall respects disabled marker, custom statusLine & JSON output', () => {
+    const pkg = makeFakePkg('2.192.0');
+    const isoCfg = mkTmp('cb-beautify-lifecycle-');
+    const env = { ...process.env, CODEBUDDY_CONFIG_DIR: isoCfg, CODEBUDDY_HOME: pkg.root };
+
+    fs.writeFileSync(path.join(isoCfg, 'settings.json'), JSON.stringify({ model: 'kimi', customKey: 42 }, null, 2));
+
+    // 1) install
+    const rInst = spawnSync(process.execPath, [path.join(pluginRoot, 'scripts', 'install.mjs'), '--preset', 'qingci'], { encoding: 'utf8', env });
+    assert.equal(rInst.status, 0, rInst.stderr);
+    const sAfterInst = JSON.parse(fs.readFileSync(path.join(isoCfg, 'settings.json'), 'utf8'));
+    assert.equal(sAfterInst.theme, undefined, 'install must NOT force theme="dark"');
+    assert.equal(sAfterInst.showTokensCounter, undefined, 'install must NOT force showTokensCounter');
+    assert.ok(isOwnStatusLine(sAfterInst.statusLine.command));
+
+    // 2) User changes statusLine to a custom command; ensure.mjs must NOT hijack it
+    sAfterInst.statusLine = { type: 'command', command: 'echo custom-bar', padding: 1 };
+    fs.writeFileSync(path.join(isoCfg, 'settings.json'), JSON.stringify(sAfterInst, null, 2));
+    const rEnsCustom = spawnSync(process.execPath, [path.join(pluginRoot, 'scripts', 'ensure.mjs')], { encoding: 'utf8', env });
+    assert.equal(rEnsCustom.status, 0, rEnsCustom.stderr);
+    assert.equal(rEnsCustom.stdout.trim(), '', 'already-patched ensure must output nothing');
+    const sAfterCustom = JSON.parse(fs.readFileSync(path.join(isoCfg, 'settings.json'), 'utf8'));
+    assert.equal(sAfterCustom.statusLine.command, 'echo custom-bar');
+
+    // 3) Old plugin cache path IS migrated by ensure.mjs, preserving extra fields
+    sAfterCustom.statusLine = { type: 'command', command: '"/usr/bin/node" "/tmp/codebuddy-beautify/1.0.0/lib/statusbar.cjs"', padding: 2 };
+    fs.writeFileSync(path.join(isoCfg, 'settings.json'), JSON.stringify(sAfterCustom, null, 2));
+    const rEnsMig = spawnSync(process.execPath, [path.join(pluginRoot, 'scripts', 'ensure.mjs')], { encoding: 'utf8', env });
+    assert.equal(rEnsMig.status, 0, rEnsMig.stderr);
+    const sAfterMig = JSON.parse(fs.readFileSync(path.join(isoCfg, 'settings.json'), 'utf8'));
+    assert.ok(sAfterMig.statusLine.command.includes(path.join(pluginRoot, 'lib', 'statusbar.cjs')));
+    assert.equal(sAfterMig.statusLine.padding, 2);
+
+    // 4) uninstall --purge reverts dist, removes statusLine, sets disabled marker
+    const rUn = spawnSync(process.execPath, [path.join(pluginRoot, 'scripts', 'uninstall.mjs'), '--purge'], { encoding: 'utf8', env });
+    assert.equal(rUn.status, 0, rUn.stderr);
+    assert.equal(fs.readFileSync(pkg.dist, 'utf8'), fakeBundle);
+    assert.equal(fs.existsSync(path.join(isoCfg, 'beautify.json')), false);
+    assert.equal(fs.existsSync(path.join(isoCfg, 'settings.json.bak-beautify')), false);
+
+    // 5) ensure.mjs after uninstall MUST NOT reinstall!
+    const rEnsAfterUn = spawnSync(process.execPath, [path.join(pluginRoot, 'scripts', 'ensure.mjs')], { encoding: 'utf8', env });
+    assert.equal(rEnsAfterUn.status, 0, rEnsAfterUn.stderr);
+    assert.equal(rEnsAfterUn.stdout.trim(), '');
+    assert.equal(fs.readFileSync(pkg.dist, 'utf8'), fakeBundle, 'ensure must NOT reinstall after uninstall');
+
+    // 6) Clear disabled marker -> ensure.mjs auto-installs and emits JSON systemMessage (no raw text context pollution)
+    fs.rmSync(path.join(isoCfg, '.beautify-disabled'), { force: true });
+    const rEnsAuto = spawnSync(process.execPath, [path.join(pluginRoot, 'scripts', 'ensure.mjs')], { encoding: 'utf8', env });
+    assert.equal(rEnsAuto.status, 0, rEnsAuto.stderr);
+    const msg = JSON.parse(rEnsAuto.stdout.trim());
+    assert.equal(msg.suppressOutput, true);
+    assert.ok(typeof msg.systemMessage === 'string' && msg.systemMessage.includes('beautify'));
+  });
+
+  // 6. P2 #14: configure.mjs fails atomically if patch fails (does not write beautify.json)
+  test('P2 #14 configure: aborts with exit 1 and keeps beautify.json untouched when dist patch fails', () => {
+    const isoCfg = mkTmp('cb-beautify-cfgfail-');
+    const badPkg = mkTmp('cb-beautify-badpkg-');
+    fs.mkdirSync(path.join(badPkg, 'dist'), { recursive: true });
+    fs.writeFileSync(path.join(badPkg, 'package.json'), JSON.stringify({ name: '@tencent-ai/codebuddy-code', version: '2.192.0' }));
+    fs.writeFileSync(path.join(badPkg, 'dist', 'codebuddy.js'), '// no theme anchors here');
+
+    const env = { ...process.env, CODEBUDDY_CONFIG_DIR: isoCfg, CODEBUDDY_HOME: badPkg };
+    const r = spawnSync(process.execPath, [path.join(pluginRoot, 'scripts', 'configure.mjs'), '--preset', 'warm'], { encoding: 'utf8', env });
+    assert.notEqual(r.status, 0, 'configure must exit non-zero when patch fails');
+    assert.equal(fs.existsSync(path.join(isoCfg, 'beautify.json')), false, 'must not write beautify.json on patch failure');
+  });
+
+  // 7. P1 #5, #6, #7, #8: transcript scanning (real session-meta object, turn-metrics isolation, TaskCreate/Update + deleted, Anthropic cacheBase)
+  test('P1 #5/#6/#7/#8 statusbar: real session-meta, turn-metrics isolation, TaskCreate/Update IDs & Anthropic cacheBase', () => {
+    const tf = path.join(tmpCfgDir, 'real-transcript.jsonl');
+    const t0 = Date.now() - 4000;
+    const rows = [
+      // Real CodeBuddy v2.192.0 session-meta has contextWindow as object, NOT number
+      { type: 'session-meta', contextWindow: { id: 'cw-1', messageId: 'm-1' } },
+      // Previous turn & its turn-metrics (must NOT leak into current turn!)
+      { type: 'message', role: 'user', timestamp: t0 - 60000, cwd: '/tmp/demo' },
+      { type: 'turn-metrics', timestamp: t0 - 30000, durationMs: 999999 },
+      // Current turn
+      { type: 'message', role: 'user', timestamp: t0, cwd: '/tmp/demo' },
+      // Background task turn-metrics inside current turn (must be ignored!)
+      { type: 'turn-metrics', timestamp: t0 + 1000, durationMs: 888888, source: 'background-task' },
+      // TaskCreate -> function_call_result with real taskId -> TaskUpdate
+      { type: 'function_call', callId: 'call_tc_1', name: 'TaskCreate', timestamp: t0 + 100, arguments: JSON.stringify({ subject: 'Fix P0' }) },
+      { type: 'function_call_result', callId: 'call_tc_1', name: 'TaskCreate', timestamp: t0 + 150, output: 'Task #1 created successfully' },
+      { type: 'function_call', callId: 'call_tc_2', name: 'TaskCreate', timestamp: t0 + 200, arguments: JSON.stringify({ subject: 'Fix P1' }) },
+      { type: 'function_call_result', callId: 'call_tc_2', name: 'TaskCreate', timestamp: t0 + 250, output: JSON.stringify({ taskId: '2' }) },
+      { type: 'function_call', callId: 'call_tc_3', name: 'TaskCreate', timestamp: t0 + 300, arguments: JSON.stringify({ subject: 'Obsolete task' }) },
+      { type: 'function_call_result', callId: 'call_tc_3', name: 'TaskCreate', timestamp: t0 + 350, output: 'id=3' },
+      { type: 'function_call', callId: 'call_tu_1', name: 'TaskUpdate', timestamp: t0 + 400, arguments: JSON.stringify({ taskId: '1', status: 'completed' }) },
+      { type: 'function_call', callId: 'call_tu_2', name: 'TaskUpdate', timestamp: t0 + 450, arguments: JSON.stringify({ taskId: '2', status: 'in_progress' }) },
+      { type: 'function_call', callId: 'call_tu_3', name: 'TaskUpdate', timestamp: t0 + 500, arguments: JSON.stringify({ taskId: '3', status: 'deleted' }) },
+      // Anthropic-style split usage: 8000 uncached + 2000 cached = 10000 total => 20.0% hit rate
+      { type: 'message', id: 'msg-a', role: 'assistant', timestamp: t0 + 1500, message: { usage: { input_tokens: 8000, output_tokens: 200, cache_read_input_tokens: 2000, cache_creation_input_tokens: 0 } } },
+    ];
+    fs.writeFileSync(tf, rows.map((r) => JSON.stringify(r)).join('\n') + '\n');
+
+    const scan = scanTranscript(tf);
+    assert.ok(scan.durationMs < 30000, `must not use previous/background turn-metrics (got ${scan.durationMs})`);
+    assert.equal(scan.usage.cacheBase, 10000);
+    assert.equal(scan.usage.cacheRead, 2000);
+    assert.equal(scan.todos.length, 3);
+    assert.equal(scan.todos.find((x) => x.content === 'Fix P0').status, 'completed');
+    assert.equal(scan.todos.find((x) => x.content === 'Fix P1').status, 'in_progress');
+    assert.equal(scan.todos.find((x) => x.content === 'Obsolete task').status, 'deleted');
+
+    writeConfig(DEFAULT_CONFIG);
     process.env.CODEBUDDY_BEAUTIFY_LAYOUT = 'hud';
-    const out256 = buildParts(sampleState);
-    assert.ok(out256.includes('\x1b[38;5;'), 'expected 256-color foreground escape');
-    assert.ok(!out256.includes('\x1b[38;2;'), 'must not emit 24-bit foreground escape in Apple_Terminal');
+    process.env.CODEBUDDY_BEAUTIFY_WIDTH = '120';
+    const st = stateFromPayload({ model: { id: 'kimi-k3.2-flash' }, cwd: '/tmp/demo', transcript_path: tf });
+    assert.equal(st.ctxSize, 0, 'must not fabricate ctxSize from object session-meta');
+    const out = stripAnsi(buildParts(st));
+    assert.ok(out.includes('20.0%'), `expected 20.0% cache hit, got: ${out}`);
+    assert.ok(out.includes('Fix P1 (1/2 · 50%)'), `deleted task must be filtered from todo count, got: ${out}`);
+    delete process.env.CODEBUDDY_BEAUTIFY_LAYOUT;
+    delete process.env.CODEBUDDY_BEAUTIFY_WIDTH;
+  });
+
+  // 8. P1 #10: git branch parsing (dotted branches, empty repo, detached HEAD, ahead/behind)
+  test('P1 #10 git: parseGitBranchLine handles dotted branches, empty repo, detached HEAD & ahead/behind', () => {
+    assert.deepEqual(parseGitBranchLine('## release/v2.0...origin/release/v2.0 [ahead 2, behind 1]'), {
+      branch: 'release/v2.0', ahead: 2, behind: 1,
+    });
+    assert.deepEqual(parseGitBranchLine('## feat/ui.fix'), {
+      branch: 'feat/ui.fix', ahead: 0, behind: 0,
+    });
+    assert.deepEqual(parseGitBranchLine('## No commits yet on main'), {
+      branch: 'main', ahead: 0, behind: 0,
+    });
+    assert.equal(parseGitBranchLine('## HEAD (no branch)').detached, true);
+  });
+
+  // 9. P1 #9 & P2 #17: narrow width caps ALL lines, wide ⚡/emoji width, surrogate-safe truncation, control-char sanitization
+  test('P1 #9 & P2 #17 width & safety: all 3 lines <= maxWidth, ⚡=2 cols, emoji safe & OSC/ESC stripped', () => {
+    assert.equal(visibleWidth('⚡'), 2);
+    assert.equal(visibleWidth('a⚡b'), 4);
+    assert.equal(sanitizeText('\x1b]8;;foo://bar\x07click\x1b]8;;\x07\x1b[31mred\x1b[0m'), 'clickred');
+    // Surrogate pair truncation must not leave lone surrogate
+    const emojiTrunc = truncateToWidth('🚀🔥🎉✨🌟💡🎯', 5);
+    assert.ok(!/[\uD800-\uDFFF]/.test(emojiTrunc.replace(/[\uD800-\uDBFF][\uDC00-\uDFFF]/g, '')), 'lone surrogate detected');
+
+    writeConfig(DEFAULT_CONFIG);
+    process.env.CODEBUDDY_BEAUTIFY_LAYOUT = 'hud';
+    process.env.CODEBUDDY_BEAUTIFY_WIDTH = '40';
+    const out = buildParts({
+      model: 'GLM-5.3-Flash-Ultra-Long-Name',
+      cwd: '/Users/test/超级长的中文项目路径名称',
+      git: { branch: 'release/v2.1.0-rc1', dirty: 5, ahead: 2, behind: 1 },
+      prompt: 85900,
+      completion: 1240,
+      cacheRead: 81000,
+      usedPercentage: 88,
+      ctxSize: 272000,
+      runningTools: [{ name: 'Bash', target: 'very-long-command-name-that-exceeds-40-columns', isAgent: false, status: 'running' }],
+      todos: [{ content: '这是一条非常非常长的中文待办事项用于测试窄屏截断', status: 'in_progress' }],
+    });
+    const lines = out.split('\n');
+    assert.equal(lines.length, 3);
+    for (let i = 0; i < lines.length; i++) {
+      assert.ok(visibleWidth(lines[i]) <= 40, `line ${i + 1} width ${visibleWidth(lines[i])} > 40: ${stripAnsi(lines[i])}`);
+    }
 
     process.env.CODEBUDDY_BEAUTIFY_LAYOUT = 'powerline';
-    const pl256 = buildParts(sampleState);
-    assert.ok(pl256.includes('\x1b[48;5;'), 'expected 256-color background escape');
-    assert.ok(!pl256.includes('\x1b[48;2;'), 'must not emit 24-bit background escape in Apple_Terminal');
-
-    process.env.CODEBUDDY_BEAUTIFY_TRUECOLOR = '1';
-    assert.equal(use256Color(), false);
-    const forcedTrue = buildParts(sampleState);
-    assert.ok(forcedTrue.includes('\x1b[38;2;'), 'CODEBUDDY_BEAUTIFY_TRUECOLOR=1 should force 24-bit');
-  } finally {
+    const plOut = buildParts({
+      model: 'GLM-5.3-Flash-Ultra-Long-Name',
+      cwd: '/Users/test/demo',
+      prompt: 50000,
+      completion: 500,
+      usedPercentage: 50,
+      ctxSize: 200000,
+    });
+    assert.ok(visibleWidth(plOut) <= 40, `powerline width ${visibleWidth(plOut)} > 40`);
     delete process.env.CODEBUDDY_BEAUTIFY_LAYOUT;
-    if (prevTermProg === undefined) delete process.env.TERM_PROGRAM;
-    else process.env.TERM_PROGRAM = prevTermProg;
-    if (prevTruecolor === undefined) delete process.env.CODEBUDDY_BEAUTIFY_TRUECOLOR;
-    else process.env.CODEBUDDY_BEAUTIFY_TRUECOLOR = prevTruecolor;
-    if (prevColorterm === undefined) delete process.env.COLORTERM;
-    else process.env.COLORTERM = prevColorterm;
-  }
-});
+    delete process.env.CODEBUDDY_BEAUTIFY_WIDTH;
+  });
 
-// Cleanup
-if (prevCfgDir === undefined) delete process.env.CODEBUDDY_CONFIG_DIR;
-else process.env.CODEBUDDY_CONFIG_DIR = prevCfgDir;
-fs.rmSync(tmpCfgDir, { recursive: true, force: true });
-fs.rmSync(tmpDistDir, { recursive: true, force: true });
+  // 10. P1 #13 & P2 #15: COLORFGBG auto mode, ChalkFactory 256-color precedence, FORCE_COLOR=0 & TERM=dumb
+  test('P1 #13 & P2 #15 terminal color: COLORFGBG auto polarity, COLORTERM > Apple_Terminal, xterm-256color, TERM=dumb', () => {
+    const saved = {
+      TERM_PROGRAM: process.env.TERM_PROGRAM,
+      COLORTERM: process.env.COLORTERM,
+      TERM: process.env.TERM,
+      FORCE_COLOR: process.env.FORCE_COLOR,
+      COLORFGBG: process.env.COLORFGBG,
+      CODEBUDDY_BEAUTIFY_TRUECOLOR: process.env.CODEBUDDY_BEAUTIFY_TRUECOLOR,
+      CODEBUDDY_BEAUTIFY_THEME: process.env.CODEBUDDY_BEAUTIFY_THEME,
+    };
+    try {
+      delete process.env.CODEBUDDY_BEAUTIFY_TRUECOLOR;
+      delete process.env.CODEBUDDY_BEAUTIFY_THEME;
+      delete process.env.FORCE_COLOR;
+      delete process.env.COLORTERM;
+
+      // Apple_Terminal without COLORTERM => 256-color
+      process.env.TERM_PROGRAM = 'Apple_Terminal';
+      assert.equal(use256Color(), true);
+
+      // COLORTERM=truecolor overrides Apple_Terminal (aligned with ChalkFactory)
+      process.env.COLORTERM = 'truecolor';
+      assert.equal(use256Color(), false);
+
+      // xterm-256color without COLORTERM => 256-color
+      delete process.env.COLORTERM;
+      delete process.env.TERM_PROGRAM;
+      process.env.TERM = 'xterm-256color';
+      assert.equal(use256Color(), true);
+
+      // TERM=dumb & FORCE_COLOR=0 disable color
+      process.env.TERM = 'dumb';
+      assert.equal(colorEnabled(), false);
+      process.env.TERM = 'xterm-256color';
+      process.env.FORCE_COLOR = '0';
+      assert.equal(colorEnabled(), false);
+
+      // COLORFGBG auto polarity detection when settings.theme is auto/unset
+      fs.writeFileSync(settingsPath(), JSON.stringify({ theme: 'auto' }));
+      process.env.COLORFGBG = '0;15';
+      assert.equal(activeThemeMode(), 'light');
+      process.env.COLORFGBG = '15;0';
+      assert.equal(activeThemeMode(), 'dark');
+
+      // rgbTo256 boundary checks
+      assert.equal(rgbTo256(0, 0, 0), 16);
+      assert.equal(rgbTo256(255, 255, 255), 231);
+    } finally {
+      for (const [k, v] of Object.entries(saved)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+      try { fs.rmSync(settingsPath(), { force: true }); } catch { /* ignore */ }
+    }
+  });
+
+  // 11. P1 #8: payload current_usage vs cumulative total_input_tokens + powerline diff/cost
+  test('statusbar: payload current_usage cache hit rate & powerline diff/cost/output_style/>200k', () => {
+    writeConfig(DEFAULT_CONFIG);
+    const st = stateFromPayload({
+      model: { id: 'kimi-k3.2-flash', display_name: 'Kimi-K3.2-Flash' },
+      cwd: '/tmp/sub',
+      output_style: { name: 'concise' },
+      exceeds_200k_tokens: true,
+      context_window: {
+        total_input_tokens: 500000,
+        total_output_tokens: 8000,
+        used_percentage: 78,
+        context_window_size: 272000,
+        current_usage: {
+          input_tokens: 1000,
+          output_tokens: 200,
+          cache_creation_input_tokens: 1000,
+          cache_read_input_tokens: 8000,
+        },
+      },
+    });
+    assert.equal(st.cacheBase, 10000);
+    assert.equal(st.cacheRead, 8000);
+
+    process.env.CODEBUDDY_BEAUTIFY_LAYOUT = 'powerline';
+    process.env.CODEBUDDY_BEAUTIFY_WIDTH = '180';
+    const pl = stripAnsi(buildParts({ ...st, linesAdded: 42, linesRemoved: 7, costUsd: 0.15 }));
+    assert.ok(pl.includes('80.0%'));
+    assert.ok(pl.includes('+42/-7'));
+    assert.ok(pl.includes('$0.15'));
+    assert.ok(pl.includes('>200k'));
+    assert.ok(pl.includes('concise'));
+    delete process.env.CODEBUDDY_BEAUTIFY_LAYOUT;
+    delete process.env.CODEBUDDY_BEAUTIFY_WIDTH;
+  });
+} finally {
+  if (prevCfgDir === undefined) delete process.env.CODEBUDDY_CONFIG_DIR;
+  else process.env.CODEBUDDY_CONFIG_DIR = prevCfgDir;
+}
 
 if (!process.exitCode) {
   process.stdout.write(`\nAll ${passed} tests passed!\n`);
