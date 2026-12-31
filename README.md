@@ -1,134 +1,155 @@
-# codebuddy-cli-beautify
+# CodeBuddy CLI Beautify
 
-给 **CodeBuddy CLI** 移植 **oh-my-claude** 的观感与 HUD 体验：4 套预设配色（Obsidian / 青瓷 / 暖炭 / 夜蓝）+ 1~3 行 OMP 风格 HUD / Powerline 状态栏 + 一键配置与字体安装。
+> 把 CodeBuddy CLI 变成一套有呼吸感、强可读、生产级可靠的终端美学系统  
+> **v2.1.1** · 适配 CodeBuddy CLI `2.192.0+` · 4 套预设 × 6 主题同步 · 3 种 HUD 布局 · macOS / Linux / Windows
 
-![screenshot](docs/statusline.png)
+![HUD 状态栏效果预览](./docs/statusline.png)
 
-## v2.1.1 升级亮点（移植自 oh-my-claude + 生产级安全加固）
+---
 
-- **4 套统一配色预设（全 6 个内置主题适配）**：
-  - `obsidian`：OMP Obsidian 曜石紫（默认，兼容 v1.x）
-  - `qingci`：青瓷 Qingci（清冷青绿 + 朱砂点缀）
-  - `warm`：暖炭 / 暖纸（陶土橙 + 暖棕）
-  - `night-blue`：Night Blue 夜蓝（Tokyo Night 深蓝青）
-  - 自动同时适配 `dark`、`dark-ansi`、`dark-colorblind`、`light`、`light-ansi`、`light-colorblind` 6 个主题，亮色主题继承终端背景；状态栏明暗自动跟随 `settings.json` 与 `COLORFGBG`。
-- **3 种状态栏布局（充分利用 CodeBuddy 原生 `maxLines=3`）**：
-  - `hud`（默认）：第 1 行核心指标（模型 / 思考深度 `[effort]` / 权限徽标 / `{output_style}` 风格 / 上下文进度条与 `>200k` 告警 / 目录 / Git 分支·脏文件·ahead·behind / Diff `+add/-del` / Token / 单轮缓存命中率 / 输出速率 `tok/s` / 费用 / 耗时）；第 2 行实时活跃工具与子代理及已完成工具计数；第 3 行 TODO 进度（支持 `TodoWrite` 与 `TaskCreate`/`TaskUpdate` 真实 ID 映射并过滤 `deleted`）。
-  - `powerline`：经典单行多色 Powerline 色块（兼容 v1.x，已补齐 `diff`、`cost`、`output_style` 与 `>200k` 告警）。
-  - `compact`：单行 OMP 逐字段真彩。
-- **生产级安全与可靠性加固（v2.1.1）**：
-  - **JSONC 安全与原子写**：`settings.json` 支持注释/尾逗号，解析失败绝不静默清空；采用排他文件锁 + 临时文件 `rename` 原子替换。
-  - **按版本隔离备份与语法校验**：`dist/codebuddy.js` 备份按 CodeBuddy 版本隔离存放在 `~/.codebuddy/beautify-backups/`，杜绝升级后误回灌旧版 bundle；写入前执行 `node --check` 校验语法并原子替换。
-  - **卸载不回弹、不劫持自定义 statusLine**：`uninstall.mjs` 写入停用标记防止 `SessionStart` 自动重装；`ensure.mjs` 仅校正本插件旧 cache 路径，并用 `{ suppressOutput: true, systemMessage }` 向用户提示，不污染模型上下文。
-  - **终端宽字符与 256 色适配**：对齐 `ChalkFactory` 优先级（`Apple_Terminal` / `xterm-256color` 自动降级 256 色）；支持 `/dev/tty` 探测终端列宽、全行 ANSI 感知截断、`⚡`/Emoji 宽字符计算与控制字符防注入清洗；跨进程 transcript `stat` 缓存降低高频轮询开销。
-- **持久化配置与热切换**：配置写入 `~/.codebuddy/beautify.json`，支持通过 `configure.mjs` 一键切换预设/布局/符号风格/8 项模块开关（先打补丁成功再落盘配置）。
-- **可选 Nerd Font 字体安装**：内置 `setup-font.mjs`，支持 macOS / Linux / Windows 一键安装 Maple Mono NF CN。
+## 为什么做这个插件？
 
-## 安装
+原生的终端 AI CLI 在长时间多轮协作时，往往存在几个痛点：
 
-### 方式一：作为 CodeBuddy 插件（推荐）
+- **视觉噪音与明暗割裂**：切到亮色终端或默认主题时，背景与高亮对比度失衡，长会话里很难一眼扫出当前状态。
+- **终端兼容性断层**：macOS 自带 `Terminal.app` 等非真彩环境收到 24-bit 序列时容易出现底色错乱；没有 Nerd Font 时图标会变成方块或问号。
+- **指标口径失真**：累计输入会把单轮缓存命中率稀释，跨轮或后台任务的 `turn-metrics` 会污染当前耗时与速率。
+- **升级与卸载脆弱**：CLI 升级覆盖 `dist` 后容易丢补丁或误回灌旧备份；卸载后若缺乏停用标记，还可能被 `SessionStart` 钩子静默重装。
+
+`codebuddy-cli-beautify` 移植了 `oh-my-claude` 的视觉与 HUD 设计思路，并针对 CodeBuddy CLI 的运行机制做了完整的工程化加固。
+
+---
+
+## 核心亮点
+
+- **4 套预设 × 6 个内置主题同步**：一次补丁覆盖 `dark`、`dark-ansi`、`dark-colorblind`、`light`、`light-ansi`、`light-colorblind`，亮色主题继承终端原生背景，明暗自动跟随 `settings.json` 与 `COLORFGBG`。
+- **充分利用原生 `maxLines=3` HUD**：第 1 行看模型、思考深度、权限模式、上下文进度条与 `>200k` 告警、Git 分支/脏状态/偏离、Token、单轮缓存命中率、速率、费用与耗时；第 2 行看实时工具/子代理与完成计数；第 3 行看任务进度。
+- **真实口径统计**：支持 `TaskCreate` / `TaskUpdate` 业务 ID 映射与 `deleted` 过滤、Anthropic/OpenAI 缓存分母区分、跨轮与后台 `turn-metrics` 隔离、768KB 回溯防幽灵运行工具。
+- **终端兼容与防注入**：`Apple_Terminal` / `xterm-256color` 自动降级 256 色，支持 `CODEBUDDY_BEAUTIFY_TRUECOLOR` 强制覆盖、`/dev/tty` 列宽探测、全行 ANSI 感知截断、`⚡` / `✨` / Emoji 宽字符计算与控制字符清洗。
+- **生产级安全闭环**：`settings.json` 支持 JSONC 解析、文件锁与原子替换（损坏绝不清空）；`dist/codebuddy.js` 备份按版本隔离并在写入前执行 `node --check`；卸载写入停用标记，不回弹、不劫持自定义 `statusLine`。
+
+---
+
+## 快速开始
+
+### 1. 通过插件市场安装（推荐）
 
 ```bash
-codebuddy plugin marketplace add https://github.com/wahaha1024/codebuddy-cli-beautify
 codebuddy plugin install codebuddy-cli-beautify@codebuddy-beautify
 ```
 
-或在会话内执行 `/reload-plugins`。插件自带 `SessionStart` 钩子，下一次会话启动时会自动按 `~/.codebuddy/beautify.json` 应用配色并配置状态栏。
+安装后新开一个 `codebuddy` 会话（或在当前会话执行 `/reload-plugins`）即可生效。
 
-### 方式二：直接运行安装脚本
-
-需要 Node ≥ 18，且已安装 `@tencent-ai/codebuddy-code`。
+### 2. 一键切换预设、布局与符号风格
 
 ```bash
-git clone https://github.com/wahaha1024/codebuddy-cli-beautify.git
-node codebuddy-cli-beautify/plugin/scripts/install.mjs --preset obsidian --layout hud --style unicode
+CACHE="$HOME/.codebuddy/plugins/cache/codebuddy-beautify/codebuddy-cli-beautify/2.1.1"
+
+node "$CACHE/scripts/configure.mjs" --preset qingci --layout hud --style nerd
 ```
 
-| 参数 | 作用 |
-|---|---|
-| `--preset obsidian\|qingci\|warm\|night-blue` | 指定配色预设（写入 `beautify.json`） |
-| `--layout hud\|powerline\|compact` | 指定状态栏布局 |
-| `--style nerd\|unicode\|ascii` | 指定符号风格 |
-| `--dry-run` | 仅预览将要执行的操作，不写入 |
-| `--no-theme` | 只装状态栏，不修改 bundle |
-| `--no-statusline` | 只装配色，不修改 `settings.json` |
-| `--force` | 强制从原始备份重打补丁 |
-
-## 配置切换、字体、体检与卸载
+### 3. 查看体检与预览
 
 ```bash
-# 查看当前配置、所有预设与实时预览
-node plugin/scripts/configure.mjs --list
-
-# 切换预设（自动同步重打 dist/codebuddy.js，重启 codebuddy 生效）
-node plugin/scripts/configure.mjs --preset qingci
-
-# 切换布局与符号风格（下一次状态栏刷新即生效）
-node plugin/scripts/configure.mjs --layout powerline --style nerd
-
-# 开关单个 HUD 模块（activity / todos / speed / diff / effort / permission / cost / cache）
-node plugin/scripts/configure.mjs --toggle todos=off --toggle speed=on
-
-# 可选：安装 Maple Mono NF CN 字体（配合 --style nerd）
-node plugin/scripts/setup-font.mjs --check
-node plugin/scripts/setup-font.mjs
-
-# 体检与 3 行 HUD 预览
-node plugin/scripts/status.mjs
-
-# 卸载并还原 dist/codebuddy.js 与 settings.json（加 --purge 同时删除 beautify.json）
-node plugin/scripts/uninstall.mjs
-node plugin/scripts/uninstall.mjs --purge
+node "$CACHE/scripts/status.mjs"
 ```
 
-## 环境变量覆盖
+---
 
-优先级：`CODEBUDDY_BEAUTIFY_*` 环境变量 > `~/.codebuddy/beautify.json` > 默认值。
+## 配色预设
 
-| 环境变量 | 默认 | 说明 |
+| 预设名 | 风格定位 | 适用场景 |
 |---|---|---|
-| `CODEBUDDY_BEAUTIFY_PRESET` | `obsidian` | `obsidian` / `qingci` / `warm` / `night-blue` |
-| `CODEBUDDY_BEAUTIFY_LAYOUT` | `hud` | `hud` / `powerline` / `compact` |
-| `CODEBUDDY_BEAUTIFY_STYLE` | `unicode` | `nerd` / `unicode` / `ascii` |
-| `CODEBUDDY_BEAUTIFY_POWERLINE` | 未设置 | 兼容 v1.x：`1` 强制 powerline，`0` 退回 compact |
-| `CODEBUDDY_BEAUTIFY_COLOR` | `1` | 设 `0` 关闭全部 ANSI 转义 |
-| `CODEBUDDY_BEAUTIFY_TRUECOLOR` | 自动检测 | `Apple_Terminal` 自动降级 256 色；设 `1` 强制真彩、`0` 强制 256 色 |
-| `CODEBUDDY_BEAUTIFY_THEME` | 跟随 settings | 强制 `light` 或 `dark` 状态栏配色 |
-| `CODEBUDDY_BEAUTIFY_CTX` | 取 payload / session-meta | 上下文窗口大小 |
-| `CODEBUDDY_BEAUTIFY_WIDTH` | 终端列宽 / 120 | 状态栏最大渲染宽度 |
+| `obsidian` | 曜石紫（默认，兼容 v1.x） | 常规暗色/高对比开发终端 |
+| `qingci` | 青瓷青绿 + 朱砂点缀 | 偏爱清冷层次与克制强调色的工作流 |
+| `warm` | 暖炭 / 暖纸 | 长时间阅读、偏好柔和暖调的环境 |
+| `night-blue` | 夜蓝深空 | 经典深蓝青终端美学 |
 
-## 已知边界
+---
 
-- CodeBuddy CLI 的插件 `hooks` 目前仅支持外部命令（`type: "command"`），不支持像 Claude Code 那样加载 `.tsx` 模块拦截内部 TUI 组件树，因此 `oh-my-claude` 的 `mods/ui-themes`（圆角工具卡片/Markdown 折叠）与 `mods/dividers`（思考框/分隔线）暂无法通过官方插件 API 实现。本插件已将可迁移的全部能力（4 套色板、多行 HUD、活动/TODO 追踪、配置热切、字体安装）完整适配到 CodeBuddy。
-- 主题补丁作用于标准 TUI 入口 `dist/codebuddy.js`（不包含 `codebuddy-headless.js` / `codebuddy-lite-wb.mjs` 等独立入口）。升级 `@tencent-ai/codebuddy-code` 会覆盖 `dist/codebuddy.js`，重启会话时 `SessionStart` 钩子会自动重新打补丁，且旧版本备份按版本号隔离不会跨版本误回灌。
-- `SessionStart` 钩子通过 `node` 启动，若使用 `nvm` / `volta` 在非登录 shell 或 GUI 拉起场景下请确保 `node` 位于默认 `PATH`。
-- 分屏或非 TTY 管道环境下若终端列宽探测受限，可设置 `CODEBUDDY_BEAUTIFY_WIDTH` 显式指定最大列宽；Apple Terminal 会自动降级 256 色，真彩终端下色彩还原最佳。
+## HUD 布局
 
-## 目录结构
+| 布局 | 行数 | 特点 |
+|---|---|---|
+| `hud`（默认） | 1–3 行 | 完整展示核心指标 + 活跃工具/子代理 + TODO 进度 |
+| `powerline` | 1 行 | 经典多色 Powerline 色块，含 diff、cost、`output_style` 与 `>200k` |
+| `compact` | 1 行 | 单行精简 HUD，适合极窄窗口或固定单行偏好 |
 
-```text
-.github/workflows/ci.yml             # GitHub Actions 自动化测试 (Node 18/20/22)
-.codebuddy-plugin/marketplace.json   # 插件市场清单
-plugin/
-  .codebuddy-plugin/plugin.json      # 插件元数据
-  hooks/hooks.json                   # SessionStart 自动自愈钩子
-  lib/
-    palettes.cjs                     # 4 套统一色板（主题 + HUD + Powerline）
-    config.mjs                       # ~/.codebuddy/beautify.json 读写
-    locate.mjs                       # 跨平台定位 codebuddy 包与 settings
-    theme.mjs                        # 6 主题补丁 / 预设切换 / 还原
-    statusbar.cjs                    # 多行 HUD / Powerline 状态栏渲染引擎
-  scripts/
-    install.mjs                      # 一键安装
-    configure.mjs                    # 预设/布局/模块热切换
-    ensure.mjs                       # SessionStart 钩子入口
-    status.mjs                       # 体检与预览
-    setup-font.mjs                   # Maple Mono NF CN 字体安装
-    uninstall.mjs                    # 卸载还原
-  skills/beautify/SKILL.md           # CodeBuddy 技能说明
-tests/run.mjs                        # 自动化测试套件
+模块开关支持按需裁剪：
+
+```bash
+node "$CACHE/scripts/configure.mjs" \
+  --toggle todos=off \
+  --toggle speed=on \
+  --toggle cache=on
 ```
 
-## License
+---
 
-MIT
+## 字体与符号风格
+
+状态栏支持 `nerd`、`unicode`、`ascii` 三种符号风格。如果使用 `nerd` 风格，建议安装 **Maple Mono NF CN**：
+
+```bash
+# 检查是否已安装
+node "$CACHE/scripts/setup-font.mjs" --check
+
+# 自动安装（支持 macOS / Linux / Windows，也可传 --zip <本地包>）
+node "$CACHE/scripts/setup-font.mjs"
+```
+
+若暂不更换字体，切到 `--style unicode` 或 `--style ascii` 即可正常显示。
+
+---
+
+## 环境变量
+
+| 变量 | 默认值 | 说明 |
+|---|---|---|
+| `CODEBUDDY_BEAUTIFY_PRESET` | `obsidian` | 临时覆盖配色预设 |
+| `CODEBUDDY_BEAUTIFY_LAYOUT` | `hud` | 临时覆盖布局（`hud` / `powerline` / `compact`） |
+| `CODEBUDDY_BEAUTIFY_STYLE` | `unicode` | 临时覆盖符号风格（`nerd` / `unicode` / `ascii`） |
+| `CODEBUDDY_BEAUTIFY_THEME` | 自动跟随 | 强制指定明暗模式（`light` / `dark`） |
+| `CODEBUDDY_BEAUTIFY_TRUECOLOR` | 自动检测 | `Apple_Terminal` 自动降级 256 色；`1` 强制真彩、`0` 强制 256 色 |
+| `CODEBUDDY_BEAUTIFY_COLOR` | `1` | 设为 `0` 关闭全部 ANSI 上色 |
+| `CODEBUDDY_BEAUTIFY_WIDTH` | 自动探测 | 分屏或非 TTY 管道下显式指定最大列宽 |
+| `CODEBUDDY_BEAUTIFY_CTX` | 自动读取 | 兜底覆盖上下文窗口大小 |
+| `CODEBUDDY_HOME` | 自动定位 | 指定 CodeBuddy 包根或其 `node_modules` 上级目录 |
+
+---
+
+## 常见排查
+
+- **macOS 自带 `Terminal.app` 绿屏/色块错乱**：升级到 `v2.1.1` 后会自动降级 256 色；若仍异常，检查是否设置了 `CODEBUDDY_BEAUTIFY_TRUECOLOR=1`，或改用支持真彩的终端（iTerm2 / Ghostty / WezTerm / 编辑器内置终端）。
+- **状态栏出现 `[?]` 或方块**：若使用 `--style nerd`，需在终端描述文件字体中选择 `Maple Mono NF CN`；否则切到 `--style unicode` 或 `--style ascii`。
+- **升级 CodeBuddy 后主题失效**：重启会话触发 `SessionStart` 钩子自动重打补丁；若曾执行过卸载，先确认未残留停用标记或重新运行 `install.mjs`。
+
+---
+
+## 卸载与还原
+
+```bash
+# 还原 dist/codebuddy.js、撤销本插件 statusLine 并写入停用标记（防 SessionStart 自动重装）
+node "$CACHE/scripts/uninstall.mjs"
+
+# 如需连同 ~/.codebuddy/beautify.json 一并清理
+node "$CACHE/scripts/uninstall.mjs" --purge
+```
+
+---
+
+## 安全与架构
+
+- **作用域边界**：主题补丁作用于标准 TUI 入口 `dist/codebuddy.js`（不包含 `codebuddy-headless.js` 或 `codebuddy-lite-wb.mjs`）。
+- **升级与备份隔离**：备份存放在 `~/.codebuddy/beautify-backups/<version>-<hash>/codebuddy.js`，CLI 升级后不会误回灌旧版 bundle；`SessionStart` 钩子仅在未停用且保留 `withStatusline` 偏好时自愈，并通过 JSON `systemMessage` 提示用户，不污染模型上下文。
+- **非登录 Shell 提示**：若在 `nvm` / `volta` 的 GUI 或非交互环境中运行 `SessionStart` 钩子，请确保 `node` 在默认 `PATH` 中。
+
+---
+
+## 本地测试与 CI
+
+```bash
+node tests/run.mjs
+```
+
+仓库内包含隔离环境回归测试（覆盖 JSONC 保护、版本隔离备份、卸载不回弹、自定义 `statusLine` 保护、缓存口径、`TaskCreate`/`TaskUpdate`、窄屏截断与 `R1/R4/R5/R6` 边界），并在 `.github/workflows/ci.yml` 中对 Node 18 / 20 / 22 矩阵自动运行。
