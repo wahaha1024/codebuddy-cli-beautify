@@ -3,7 +3,7 @@ name: beautify
 description: 给 CodeBuddy CLI 打上 4 套预设配色（Obsidian 曜石紫 / 青瓷 Qingci / Warm 暖炭暖纸 / Night Blue 夜蓝）与 1~3 行 OMP 风格 HUD / Powerline 状态栏；也用于切换预设、切换布局、开关状态栏模块、安装 Nerd Font 字体、体检和卸载。当用户说“美化 codebuddy”“换配色”“切换青瓷主题”“切换状态栏布局”“状态栏不显示”“还原主题”时使用。
 ---
 
-# CodeBuddy CLI 美化（v2.0）
+# CodeBuddy CLI 美化（v2.0.1）
 
 插件自带 `SessionStart` 钩子：**已安装即自动生效**。每次会话启动时，`scripts/ensure.mjs` 会按 `~/.codebuddy/beautify.json` 中的预设检测 `dist/codebuddy.js` 里的 6 个主题补丁是否齐全，并在插件升级换 cache 目录时自动校正 `statusLine` 路径。
 
@@ -27,8 +27,9 @@ node "${CODEBUDDY_PLUGIN_ROOT}/scripts/status.mjs"
 node "${CODEBUDDY_PLUGIN_ROOT}/scripts/setup-font.mjs" --check
 node "${CODEBUDDY_PLUGIN_ROOT}/scripts/setup-font.mjs"
 
-# 5. 还原 bundle 与 settings
+# 5. 还原 bundle 与 settings（加 --purge 同时删除 beautify.json）
 node "${CODEBUDDY_PLUGIN_ROOT}/scripts/uninstall.mjs"
+node "${CODEBUDDY_PLUGIN_ROOT}/scripts/uninstall.mjs" --purge
 ```
 
 ## 4 套内置配色预设（移植自 oh-my-claude）
@@ -43,10 +44,10 @@ node "${CODEBUDDY_PLUGIN_ROOT}/scripts/uninstall.mjs"
 ## 3 种状态栏布局（对齐 CodeBuddy 原生 `maxLines=3`）
 
 - **`hud`（默认）**：1~3 行 OMP 逐字段真彩 HUD
-  - 第 1 行：模型 + 思考深度 `[effort]` + 权限徽标 + 上下文进度条 + 项目目录 + Git（分支/脏文件/ahead/behind）+ Diff（`+add/-del`）+ Token 输入输出 + 缓存命中率 + 速率（`tok/s`）+ 费用 + 耗时
+  - 第 1 行：模型 + 思考深度 `[effort]` + 权限徽标 + `{output_style}` 风格 + 上下文进度条（超过 200k 显示 `>200k` 告警）+ 项目目录 + Git（分支/脏文件/ahead/behind）+ Diff（`+add/-del`）+ Token 输入输出 + 单轮缓存命中率 + 速率（`tok/s`）+ 费用 + 耗时
   - 第 2 行：活跃子代理 / 运行中工具（含目标文件名）+ 已完成工具计数（自动按终端宽度裁剪）
   - 第 3 行：TODO 进度（支持 `TodoWrite` 与 `TaskCreate`/`TaskUpdate`）
-- **`powerline`**：经典单行多色 Powerline 色块（兼容 v1.x）
+- **`powerline`**：经典单行多色 Powerline 色块（兼容 v1.x，同样支持 `diff`、`cost`、`output_style` 与 `>200k` 告警）
 - **`compact`**：单行 OMP 逐字段真彩（不显示活动行与 TODO 行）
 
 ## 配置文件与环境变量

@@ -576,11 +576,15 @@ function buildParts(state) {
       if (git.behind) gt += ' ↓' + git.behind;
       add(gt, git.dirty ? 'warn' : 'success', 3);
     }
+    if (cfg.showDiff && (state.linesAdded || state.linesRemoved)) {
+      add(`+${state.linesAdded || 0}/-${state.linesRemoved || 0}`, 'success', 4);
+    }
     const ctxColor = (exceeds200k || pct >= 85) ? 'hot' : (pct >= 70 ? 'warn' : 'info');
     add(progressBar(pct, g, 10) + ' ' + pct.toFixed(0) + '%' + (exceeds200k ? ' >200k' : ''), ctxColor, 0);
     add(g.in + fmtTokens(prompt) + ' ' + g.out + fmtTokens(completion), 'text', 1);
     if (cfg.showCache && cacheBase > 0) add(g.cache + ' ' + hit.toFixed(1) + '%', hit >= 80 ? 'success' : 'muted', 4);
     if (cfg.showSpeed && state.speed > 0) add(state.speed.toFixed(1) + 't/s', 'info', 5);
+    if (cfg.showCost && state.costUsd > 0) add(`$${state.costUsd.toFixed(state.costUsd < 0.01 ? 4 : 2)}`, 'warn', 6);
     if (state.turnCalls) add(g.tools + ' ' + state.turnCalls + (state.lastTool ? ' ' + state.lastTool : ''), 'muted', 6);
     if (state.durationMs) add(g.time + ' ' + fmtDuration(state.durationMs), 'muted', 7);
 

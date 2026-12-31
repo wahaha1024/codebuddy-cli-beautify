@@ -253,6 +253,7 @@ test('CLI scripts: configure.mjs --preset/--layout/--toggle/--no-patch works', (
 
 // 7. Cache hit rate accuracy: current_usage vs session total_input_tokens + native payload fields
 test('statusbar: cache hit rate uses turn current_usage (not cumulative total) & renders output_style / exceeds_200k', () => {
+  writeConfig(DEFAULT_CONFIG);
   const st = stateFromPayload({
     model: { id: 'kimi-k3.2-flash', display_name: 'Kimi-K3.2-Flash' },
     cwd: '/tmp/sub',
@@ -284,6 +285,15 @@ test('statusbar: cache hit rate uses turn current_usage (not cumulative total) &
   assert.ok(rendered.includes('80.0%'), `expected 80.0% cache hit, got: ${rendered}`);
   assert.ok(rendered.includes('{concise}'), `expected {concise}, got: ${rendered}`);
   assert.ok(rendered.includes('>200k'), `expected >200k alert, got: ${rendered}`);
+
+  process.env.CODEBUDDY_BEAUTIFY_LAYOUT = 'powerline';
+  process.env.CODEBUDDY_BEAUTIFY_WIDTH = '180';
+  const plRendered = stripAnsi(buildParts({ ...st, linesAdded: 42, linesRemoved: 7, costUsd: 0.15 }));
+  assert.ok(plRendered.includes('+42/-7'), `expected +42/-7 in powerline, got: ${plRendered}`);
+  assert.ok(plRendered.includes('$0.15'), `expected $0.15 in powerline, got: ${plRendered}`);
+  assert.ok(plRendered.includes('>200k'), `expected >200k in powerline, got: ${plRendered}`);
+  assert.ok(plRendered.includes('concise'), `expected concise in powerline, got: ${plRendered}`);
+
   delete process.env.CODEBUDDY_BEAUTIFY_LAYOUT;
   delete process.env.CODEBUDDY_BEAUTIFY_WIDTH;
 });

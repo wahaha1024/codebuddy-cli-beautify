@@ -4,7 +4,7 @@
 
 ![screenshot](docs/statusline.png)
 
-## v2.0 升级亮点（移植自 oh-my-claude）
+## v2.0.1 升级亮点（移植自 oh-my-claude）
 
 - **4 套统一配色预设（全 6 个内置主题适配）**：
   - `obsidian`：OMP Obsidian 曜石紫（默认，兼容 v1.x）
@@ -13,13 +13,14 @@
   - `night-blue`：Night Blue 夜蓝（Tokyo Night 深蓝青）
   - 自动同时适配 `dark`、`dark-ansi`、`dark-colorblind`、`light`、`light-ansi`、`light-colorblind` 6 个主题，状态栏明暗自动跟随 `settings.json`。
 - **3 种状态栏布局（充分利用 CodeBuddy 原生 `maxLines=3`）**：
-  - `hud`（默认）：第 1 行核心指标（模型 / 思考深度 `[effort]` / 权限徽标 / 上下文进度条 / 目录 / Git 分支·脏文件·ahead·behind / Diff `+add/-del` / Token / 缓存命中率 / 输出速率 `tok/s` / 费用 / 耗时）；第 2 行实时活跃工具与子代理及已完成工具计数；第 3 行 TODO 进度（支持 `TodoWrite` / `TaskCreate` / `TaskUpdate`）。
-  - `powerline`：经典单行多色 Powerline 色块（兼容 v1.x）。
+  - `hud`（默认）：第 1 行核心指标（模型 / 思考深度 `[effort]` / 权限徽标 / `{output_style}` 风格 / 上下文进度条与 `>200k` 告警 / 目录 / Git 分支·脏文件·ahead·behind / Diff `+add/-del` / Token / 单轮缓存命中率 / 输出速率 `tok/s` / 费用 / 耗时）；第 2 行实时活跃工具与子代理及已完成工具计数；第 3 行 TODO 进度（支持 `TodoWrite` / `TaskCreate` / `TaskUpdate`）。
+  - `powerline`：经典单行多色 Powerline 色块（兼容 v1.x，已补齐 `diff`、`cost`、`output_style` 与 `>200k` 告警）。
   - `compact`：单行 OMP 逐字段真彩。
+- **精准单轮缓存命中率口径**：优先按 `context_window.current_usage`（`input + cache_read + cache_creation`）或 transcript 单轮用量计算缓存命中率，不再受整场累计 `total_input_tokens` 稀释；Git 探测优先使用 `workspace.project_dir`。
 - **持久化配置与热切换**：配置写入 `~/.codebuddy/beautify.json`，支持通过 `configure.mjs` 一键切换预设/布局/符号风格/8 项模块开关，并自动重打主题补丁。
 - **CJK 宽字符感知裁剪**：按终端列宽优先级裁剪，避免中文路径或长 TODO 导致状态栏换行错位。
 - **可选 Nerd Font 字体安装**：内置 `setup-font.mjs`，支持 macOS / Linux / Windows 一键安装 Maple Mono NF CN。
-- **幂等、自愈、可逆**：`SessionStart` 钩子自动检测升级并修复补丁与路径，`uninstall.mjs` 一键无损还原。
+- **幂等、自愈、可逆**：`SessionStart` 钩子自动检测升级并修复补丁与路径，`uninstall.mjs` 支持一键无损还原（加 `--purge` 可同步清除 `beautify.json`）。
 
 ## 安装
 
@@ -73,8 +74,9 @@ node plugin/scripts/setup-font.mjs
 # 体检与 3 行 HUD 预览
 node plugin/scripts/status.mjs
 
-# 卸载并还原 dist/codebuddy.js 与 settings.json
+# 卸载并还原 dist/codebuddy.js 与 settings.json（加 --purge 同时删除 beautify.json）
 node plugin/scripts/uninstall.mjs
+node plugin/scripts/uninstall.mjs --purge
 ```
 
 ## 环境变量覆盖
@@ -101,6 +103,7 @@ node plugin/scripts/uninstall.mjs
 ## 目录结构
 
 ```text
+.github/workflows/ci.yml             # GitHub Actions 自动化测试 (Node 18/20/22)
 .codebuddy-plugin/marketplace.json   # 插件市场清单
 plugin/
   .codebuddy-plugin/plugin.json      # 插件元数据

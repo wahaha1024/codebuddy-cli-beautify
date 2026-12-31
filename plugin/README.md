@@ -11,5 +11,5 @@ node scripts/install.mjs --preset qingci --layout hud --style nerd
 node scripts/configure.mjs --list
 node scripts/status.mjs
 node scripts/setup-font.mjs --check
-node scripts/uninstall.mjs
+node scripts/uninstall.mjs --purge
 ```
