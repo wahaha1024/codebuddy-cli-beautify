@@ -76,13 +76,59 @@ function channels(hex) {
   ];
 }
 
+const CUBE_LEVELS = [0, 95, 135, 175, 215, 255];
+
+function rgbTo256(r, g, b) {
+  const nearestCube = (v) => {
+    let best = 0;
+    let bestDist = Infinity;
+    for (let i = 0; i < CUBE_LEVELS.length; i++) {
+      const d = Math.abs(v - CUBE_LEVELS[i]);
+      if (d < bestDist) {
+        bestDist = d;
+        best = i;
+      }
+    }
+    return best;
+  };
+  const ci = nearestCube(r);
+  const cj = nearestCube(g);
+  const ck = nearestCube(b);
+  const cr = CUBE_LEVELS[ci];
+  const cg = CUBE_LEVELS[cj];
+  const cb = CUBE_LEVELS[ck];
+  const cubeDist = (r - cr) ** 2 + (g - cg) ** 2 + (b - cb) ** 2;
+  const cubeIdx = 16 + 36 * ci + 6 * cj + ck;
+
+  const avg = (r + g + b) / 3;
+  const grayStep = Math.max(0, Math.min(23, Math.round((avg - 8) / 10)));
+  const gv = 8 + grayStep * 10;
+  const grayDist = (r - gv) ** 2 + (g - gv) ** 2 + (b - gv) ** 2;
+  const grayIdx = 232 + grayStep;
+
+  return grayDist < cubeDist ? grayIdx : cubeIdx;
+}
+
+function use256Color() {
+  if (process.env.CODEBUDDY_BEAUTIFY_TRUECOLOR === '0') return true;
+  if (process.env.CODEBUDDY_BEAUTIFY_TRUECOLOR === '1') return false;
+  if (process.env.TERM_PROGRAM === 'Apple_Terminal') return true;
+  const ct = String(process.env.COLORTERM || '').toLowerCase();
+  if (ct.includes('truecolor') || ct.includes('24bit')) return false;
+  const term = String(process.env.TERM || '').toLowerCase();
+  if (term === 'xterm' || term === 'screen' || term === 'vt100') return true;
+  return false;
+}
+
 function fg(hex) {
   const [r, g, b] = channels(hex);
+  if (use256Color()) return `\x1b[38;5;${rgbTo256(r, g, b)}m`;
   return `\x1b[38;2;${r};${g};${b}m`;
 }
 
 function bg(hex) {
   const [r, g, b] = channels(hex);
+  if (use256Color()) return `\x1b[48;5;${rgbTo256(r, g, b)}m`;
   return `\x1b[48;2;${r};${g};${b}m`;
 }
 
@@ -823,4 +869,6 @@ module.exports = {
   stripAnsi,
   visibleWidth,
   gitInfo,
+  rgbTo256,
+  use256Color,
 };

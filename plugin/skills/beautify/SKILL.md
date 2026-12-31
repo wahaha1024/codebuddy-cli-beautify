@@ -61,6 +61,7 @@ node "${CODEBUDDY_PLUGIN_ROOT}/scripts/uninstall.mjs" --purge
 | `CODEBUDDY_BEAUTIFY_STYLE` | `nerd` / `unicode` / `ascii` | 覆盖符号风格 |
 | `CODEBUDDY_BEAUTIFY_POWERLINE` | `1` / `0` | 兼容 v1.x 快捷开关 |
 | `CODEBUDDY_BEAUTIFY_COLOR` | `1` / `0` | 设为 `0` 关闭全部 ANSI 上色 |
+| `CODEBUDDY_BEAUTIFY_TRUECOLOR` | 自动检测 | `Apple_Terminal` 自动降级 256 色；`1` 强制真彩、`0` 强制 256 色 |
 | `CODEBUDDY_BEAUTIFY_THEME` | `dark` / `light` | 强制状态栏明暗模式（默认跟随 `settings.json`） |
 | `CODEBUDDY_BEAUTIFY_CTX` | 数字 | 上下文窗口大小覆盖 |
 | `CODEBUDDY_BEAUTIFY_WIDTH` | 数字 | 状态栏最大渲染列宽覆盖 |

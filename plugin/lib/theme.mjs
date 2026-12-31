@@ -35,7 +35,7 @@ const BASE = {
     secondary: '#4b5563', rowBackground: '#eef0f6', border: '#a9b1c3',
     disabled: '#8b949e', diffAddedDimmed: '#d8efdb', diffRemovedDimmed: '#f7dcd8',
     selection: '#e6ddff', hint: '#6b7280', lineNumber: '#6b7280',
-    text: '#1f2328', primary: '#1f2328', background: '#ffffff',
+    text: '#1f2328', primary: '#1f2328', background: '',
   },
 };
 

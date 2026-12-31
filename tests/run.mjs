@@ -20,6 +20,8 @@ const {
   stateFromPayload,
   stripAnsi,
   visibleWidth,
+  rgbTo256,
+  use256Color,
 } = require(path.join(pluginRoot, 'lib', 'statusbar.cjs'));
 const { inspect, applyTheme, revertTheme, buildTheme } = await import(path.join(pluginRoot, 'lib', 'theme.mjs'));
 const { readConfig, writeConfig, normalizeConfig, DEFAULT_CONFIG } = await import(path.join(pluginRoot, 'lib', 'config.mjs'));
@@ -316,6 +318,50 @@ test('statusbar: when current_usage missing, cacheBase falls back to transcript 
   assert.equal(st.cacheRead, 6000);
   const rendered = stripAnsi(buildParts(st));
   assert.ok(rendered.includes('60.0%'), `expected 60.0% cache hit, got: ${rendered}`);
+});
+
+// 9. Apple_Terminal 256-color fallback & light theme background inheritance
+test('statusbar & theme: Apple_Terminal downgrades to 256-color ANSI & light theme inherits terminal background', () => {
+  assert.equal(buildTheme(PRESETS.qingci.light, 'light').background, '');
+  assert.equal(buildTheme(PRESETS.obsidian.light, 'light').background, '');
+
+  // rgbTo256 sanity checks (pure black/white/gray/color)
+  assert.equal(rgbTo256(0, 0, 0), 16);
+  assert.equal(rgbTo256(255, 255, 255), 231);
+  assert.ok(rgbTo256(128, 128, 128) >= 232 && rgbTo256(128, 128, 128) <= 255);
+
+  const prevTermProg = process.env.TERM_PROGRAM;
+  const prevTruecolor = process.env.CODEBUDDY_BEAUTIFY_TRUECOLOR;
+  const prevColorterm = process.env.COLORTERM;
+  try {
+    delete process.env.CODEBUDDY_BEAUTIFY_TRUECOLOR;
+    delete process.env.COLORTERM;
+    process.env.TERM_PROGRAM = 'Apple_Terminal';
+    assert.equal(use256Color(), true);
+
+    process.env.CODEBUDDY_BEAUTIFY_LAYOUT = 'hud';
+    const out256 = buildParts(sampleState);
+    assert.ok(out256.includes('\x1b[38;5;'), 'expected 256-color foreground escape');
+    assert.ok(!out256.includes('\x1b[38;2;'), 'must not emit 24-bit foreground escape in Apple_Terminal');
+
+    process.env.CODEBUDDY_BEAUTIFY_LAYOUT = 'powerline';
+    const pl256 = buildParts(sampleState);
+    assert.ok(pl256.includes('\x1b[48;5;'), 'expected 256-color background escape');
+    assert.ok(!pl256.includes('\x1b[48;2;'), 'must not emit 24-bit background escape in Apple_Terminal');
+
+    process.env.CODEBUDDY_BEAUTIFY_TRUECOLOR = '1';
+    assert.equal(use256Color(), false);
+    const forcedTrue = buildParts(sampleState);
+    assert.ok(forcedTrue.includes('\x1b[38;2;'), 'CODEBUDDY_BEAUTIFY_TRUECOLOR=1 should force 24-bit');
+  } finally {
+    delete process.env.CODEBUDDY_BEAUTIFY_LAYOUT;
+    if (prevTermProg === undefined) delete process.env.TERM_PROGRAM;
+    else process.env.TERM_PROGRAM = prevTermProg;
+    if (prevTruecolor === undefined) delete process.env.CODEBUDDY_BEAUTIFY_TRUECOLOR;
+    else process.env.CODEBUDDY_BEAUTIFY_TRUECOLOR = prevTruecolor;
+    if (prevColorterm === undefined) delete process.env.COLORTERM;
+    else process.env.COLORTERM = prevColorterm;
+  }
 });
 
 // Cleanup

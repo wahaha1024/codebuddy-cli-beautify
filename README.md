@@ -90,6 +90,7 @@ node plugin/scripts/uninstall.mjs --purge
 | `CODEBUDDY_BEAUTIFY_STYLE` | `unicode` | `nerd` / `unicode` / `ascii` |
 | `CODEBUDDY_BEAUTIFY_POWERLINE` | 未设置 | 兼容 v1.x：`1` 强制 powerline，`0` 退回 compact |
 | `CODEBUDDY_BEAUTIFY_COLOR` | `1` | 设 `0` 关闭全部 ANSI 转义 |
+| `CODEBUDDY_BEAUTIFY_TRUECOLOR` | 自动检测 | `Apple_Terminal` 自动降级 256 色；设 `1` 强制真彩、`0` 强制 256 色 |
 | `CODEBUDDY_BEAUTIFY_THEME` | 跟随 settings | 强制 `light` 或 `dark` 状态栏配色 |
 | `CODEBUDDY_BEAUTIFY_CTX` | 取 payload / session-meta | 上下文窗口大小 |
 | `CODEBUDDY_BEAUTIFY_WIDTH` | 终端列宽 / 120 | 状态栏最大渲染宽度 |
