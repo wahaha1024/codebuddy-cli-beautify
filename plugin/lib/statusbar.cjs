@@ -409,11 +409,11 @@ function charWidth(cp) {
   ) {
     return 0;
   }
-  // CJK 宽字符 + 宽符号/Emoji（含 ⚡ 0x26A1、常用 Emoji 块）
+  // CJK 宽字符 + 宽符号/Emoji（含 ⚡ 0x26A1、✨ 0x2728、常用 Emoji 块）
   if (
     (cp >= 0x1100 && cp <= 0x115F) ||
     cp === 0x231A || cp === 0x231B || cp === 0x23E9 || cp === 0x23F0 || cp === 0x23F3 ||
-    cp === 0x26A1 || cp === 0x26A0 || (cp >= 0x2600 && cp <= 0x26FF && cp >= 0x26A0) ||
+    cp === 0x26A1 || cp === 0x26A0 || cp === 0x2728 || (cp >= 0x2600 && cp <= 0x26FF && cp >= 0x26A0) ||
     (cp >= 0x2E80 && cp <= 0xA4CF) ||
     (cp >= 0xAC00 && cp <= 0xD7A3) ||
     (cp >= 0xF900 && cp <= 0xFAFF) ||
@@ -522,9 +522,9 @@ function scanTranscript(transcriptPath) {
   try {
     const cached = JSON.parse(fs.readFileSync(cacheFile, 'utf8'));
     if (cached && cached.size === stat.size && cached.mtimeMs === stat.mtimeMs && cached.data) {
-      // 进行中轮次需按当前时间刷新实时耗时，不能用旧快照的 durationMs
+      // 进行中轮次只要尚未写入结束 turn-metrics，就持续按当前时间刷新实时耗时（R1）
       const data = { ...cached.data };
-      if (!data.hasFinalTurnMetrics && data.turnStart > 0 && Date.now() - data.turnEnd <= 30000) {
+      if (!data.hasFinalTurnMetrics && data.turnStart > 0) {
         data.durationMs = Math.max(0, Date.now() - data.turnStart);
         data.speed = data.turnOutput > 0 && data.durationMs >= 500
           ? (data.turnOutput / (data.durationMs / 1000))
@@ -698,11 +698,8 @@ function scanTranscript(transcriptPath) {
   if (hasFinalTurnMetrics) {
     durationMs = turnMetrics.durationMs;
   } else if (turnStart > 0) {
-    const now = Date.now();
-    // 活跃轮次用实时经过时间；历史 transcript 离线回放（最后写入 > 30s 前）用落盘时间差
-    durationMs = (turnEnd > turnStart && now - turnEnd > 30000)
-      ? (turnEnd - turnStart)
-      : Math.max(0, now - turnStart);
+    // 未见本轮结束 turn-metrics 时，统一按实时经过时间计算（R1：避免 >30s 无落盘时耗时停走或回缩）
+    durationMs = Math.max(0, Date.now() - turnStart);
   }
 
   const speed = turnOut > 0 && durationMs >= 500

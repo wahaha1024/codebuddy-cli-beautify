@@ -279,9 +279,15 @@ export function updateSettings(mutator, { backup = true } = {}) {
   });
 }
 
-// 判断 statusLine.command 是否指向本插件的 statusbar.cjs（避免误劫持用户自定义 statusLine）
-export function isOwnStatusLine(command) {
+// 判断 statusLine.command 是否指向本插件的 statusbar.cjs（R5：兼容任意自定义目录名与历史 cache 路径）
+export function isOwnStatusLine(command, pluginRoot = null) {
   if (typeof command !== 'string' || !command.trim()) return false;
   const norm = command.replace(/\\/g, '/').toLowerCase();
-  return norm.includes('statusbar.cjs') && (norm.includes('codebuddy-beautify') || norm.includes('codebuddy-cli-beautify'));
+  if (!norm.includes('statusbar.cjs')) return false;
+  if (norm.includes('codebuddy-beautify') || norm.includes('codebuddy-cli-beautify')) return true;
+  if (pluginRoot) {
+    const rootNorm = path.resolve(pluginRoot).replace(/\\/g, '/').toLowerCase();
+    if (norm.includes(rootNorm)) return true;
+  }
+  return false;
 }

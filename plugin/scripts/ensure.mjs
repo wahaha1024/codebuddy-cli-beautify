@@ -16,6 +16,7 @@ import { inspect } from '../lib/theme.mjs';
 import { readConfig, isAutoEnsureDisabled } from '../lib/config.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
+const pluginRoot = path.resolve(here, '..');
 
 function notifyUser(message) {
   process.stdout.write(JSON.stringify({ suppressOutput: true, systemMessage: message }) + '\n');
@@ -44,7 +45,7 @@ function main() {
       const want = `"${process.execPath}" "${path.join(here, '..', 'lib', 'statusbar.cjs')}"`;
       updateSettings((settings) => {
         const curCmd = settings.statusLine && settings.statusLine.command;
-        if (!isOwnStatusLine(curCmd) || curCmd === want) return null;
+        if (!isOwnStatusLine(curCmd, pluginRoot) || curCmd === want) return null;
         settings.statusLine = { ...settings.statusLine, type: 'command', command: want };
         return settings;
       }, { backup: true });
@@ -55,7 +56,9 @@ function main() {
   }
 
   try {
-    execFileSync(process.execPath, [path.join(here, 'install.mjs'), '--preset', cfg.preset], {
+    const args = [path.join(here, 'install.mjs'), '--preset', cfg.preset];
+    if (cfg.withStatusline === false) args.push('--no-statusline');
+    execFileSync(process.execPath, args, {
       stdio: ['ignore', 'ignore', 'pipe'],
       encoding: 'utf8',
       timeout: 25000,

@@ -2,6 +2,8 @@
 // 卸载：原子还原 dist/codebuddy.js、撤销本插件写入的 statusLine、写入停用标记防止 SessionStart 自动重装。
 // 用法: node scripts/uninstall.mjs [--dry-run] [--keep-statusline] [--purge]
 import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   locatePackage,
   distPath,
@@ -12,6 +14,9 @@ import {
 } from '../lib/locate.mjs';
 import { revertTheme, inspect } from '../lib/theme.mjs';
 import { configPath, writeConfig, setDisabledMarker } from '../lib/config.mjs';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const pluginRoot = path.resolve(here, '..');
 
 const argv = process.argv.slice(2);
 const dryRun = argv.includes('--dry-run');
@@ -48,9 +53,9 @@ function main() {
     } else {
       updateSettings((settings) => {
         // 仅在当前 statusLine 属于本插件时才撤销，且不覆盖用户后续修改过的 theme 等无关字段
-        if (original && original.statusLine && !isOwnStatusLine(original.statusLine.command)) {
+        if (original && original.statusLine && !isOwnStatusLine(original.statusLine.command, pluginRoot)) {
           settings.statusLine = original.statusLine;
-        } else if (!settings.statusLine || isOwnStatusLine(settings.statusLine.command)) {
+        } else if (!settings.statusLine || isOwnStatusLine(settings.statusLine.command, pluginRoot)) {
           delete settings.statusLine;
         }
         return settings;

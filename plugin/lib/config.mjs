@@ -24,6 +24,7 @@ export const DEFAULT_CONFIG = {
   showPermission: true,
   showCost: true,
   showCache: true,
+  withStatusline: true,
 };
 
 export function configDir() {
@@ -83,6 +84,7 @@ export function normalizeConfig(raw = {}) {
     ]) {
       if (typeof raw[k] === 'boolean') out[k] = raw[k];
     }
+    if (typeof raw.withStatusline === 'boolean') out.withStatusline = raw.withStatusline;
   }
   return out;
 }

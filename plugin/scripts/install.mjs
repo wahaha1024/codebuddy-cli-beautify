@@ -78,7 +78,7 @@ function main() {
 
   if (!dryRun) {
     setDisabledMarker(false);
-    writeConfig({ enabled: true, preset, layout, style });
+    writeConfig({ enabled: true, preset, layout, style, withStatusline: withStatus });
   }
   lines.push(`  配置     ${dryRun ? '将写入' : '已写入'} ${configPath()}`);
 
