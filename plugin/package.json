@@ -1,15 +1,26 @@
 {
   "name": "codebuddy-cli-beautify",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "private": true,
   "type": "module",
-  "description": "obsidian 配色 + omp 风格状态栏，一键美化 CodeBuddy CLI",
+  "description": "4 套预设配色（Obsidian/青瓷/暖炭/夜蓝）+ 多行 OMP 风格 HUD / Powerline 状态栏，一键美化 CodeBuddy CLI",
   "bin": {
-    "codebuddy-beautify": "./scripts/install.mjs"
+    "codebuddy-beautify": "./scripts/install.mjs",
+    "codebuddy-beautify-config": "./scripts/configure.mjs"
+  },
+  "scripts": {
+    "install:beautify": "node ./scripts/install.mjs",
+    "configure": "node ./scripts/configure.mjs",
+    "status": "node ./scripts/status.mjs",
+    "uninstall:beautify": "node ./scripts/uninstall.mjs",
+    "setup-font": "node ./scripts/setup-font.mjs",
+    "test": "node ../tests/run.mjs"
   },
   "files": [
     "lib",
     "scripts",
+    "hooks",
+    "skills",
     ".codebuddy-plugin"
   ],
   "engines": {

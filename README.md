@@ -1,111 +1,125 @@
 # codebuddy-cli-beautify
 
-给 **CodeBuddy CLI** 换上 omp 的观感：obsidian 紫配色 + 多色 powerline 状态栏。
+给 **CodeBuddy CLI** 移植 **oh-my-claude** 的观感与 HUD 体验：4 套预设配色（Obsidian / 青瓷 / 暖炭 / 夜蓝）+ 1~3 行 OMP 风格 HUD / Powerline 状态栏 + 一键配置与字体安装。
 
 ![screenshot](docs/statusline.png)
 
-> Orca 内置终端里的实际效果：紫边欢迎框、紫色 logo、冷白正文，底部是六段式状态栏。
+## v2.0 升级亮点（移植自 oh-my-claude）
 
-## 特性
-
-- **配色**：改写 bundle 里的 `dark` 主题字面量，把 49 个颜色键对齐 omp 的 obsidian 主题。正文设为空串继承终端前景色，因此能跟随任意终端主题；强调色统一为紫 `#9d7aff`，表格线 `#656b83`，用户消息底 `#1a1816`。
-- **状态栏**：单行多段 powerline，每段独立 ANSI 真彩背景 —— 模型 / 目录 / git 分支 / 上下文进度 / 输入输出 token / 缓存命中率 / 本轮工具调用 / 本轮耗时。
-- **幂等**：重复运行只重打补丁；`--force` 从备份还原后重打。
-- **可逆**：`uninstall.mjs` 还原 bundle 与 settings。
+- **4 套统一配色预设（全 6 个内置主题适配）**：
+  - `obsidian`：OMP Obsidian 曜石紫（默认，兼容 v1.x）
+  - `qingci`：青瓷 Qingci（清冷青绿 + 朱砂点缀）
+  - `warm`：暖炭 / 暖纸（陶土橙 + 暖棕）
+  - `night-blue`：Night Blue 夜蓝（Tokyo Night 深蓝青）
+  - 自动同时适配 `dark`、`dark-ansi`、`dark-colorblind`、`light`、`light-ansi`、`light-colorblind` 6 个主题，状态栏明暗自动跟随 `settings.json`。
+- **3 种状态栏布局（充分利用 CodeBuddy 原生 `maxLines=3`）**：
+  - `hud`（默认）：第 1 行核心指标（模型 / 思考深度 `[effort]` / 权限徽标 / 上下文进度条 / 目录 / Git 分支·脏文件·ahead·behind / Diff `+add/-del` / Token / 缓存命中率 / 输出速率 `tok/s` / 费用 / 耗时）；第 2 行实时活跃工具与子代理及已完成工具计数；第 3 行 TODO 进度（支持 `TodoWrite` / `TaskCreate` / `TaskUpdate`）。
+  - `powerline`：经典单行多色 Powerline 色块（兼容 v1.x）。
+  - `compact`：单行 OMP 逐字段真彩。
+- **持久化配置与热切换**：配置写入 `~/.codebuddy/beautify.json`，支持通过 `configure.mjs` 一键切换预设/布局/符号风格/8 项模块开关，并自动重打主题补丁。
+- **CJK 宽字符感知裁剪**：按终端列宽优先级裁剪，避免中文路径或长 TODO 导致状态栏换行错位。
+- **可选 Nerd Font 字体安装**：内置 `setup-font.mjs`，支持 macOS / Linux / Windows 一键安装 Maple Mono NF CN。
+- **幂等、自愈、可逆**：`SessionStart` 钩子自动检测升级并修复补丁与路径，`uninstall.mjs` 一键无损还原。
 
 ## 安装
 
 ### 方式一：作为 CodeBuddy 插件（推荐）
 
 ```bash
-/plugin marketplace add wahaha1024/codebuddy-cli-beautify
-/plugin install codebuddy-cli-beautify@codebuddy-beautify
-/reload-plugins
+codebuddy plugin marketplace add https://github.com/wahaha1024/codebuddy-cli-beautify
+codebuddy plugin install codebuddy-cli-beautify@codebuddy-beautify
 ```
 
-插件自带 `SessionStart` 钩子：下一次会话启动时若检测到 bundle 还没打补丁，会自动跑一次安装并提示重启。也可以用 `/codebuddy-cli-beautify:beautify` 显式调用技能。
+或在会话内执行 `/reload-plugins`。插件自带 `SessionStart` 钩子，下一次会话启动时会自动按 `~/.codebuddy/beautify.json` 应用配色并配置状态栏。
 
-### 方式二：直接跑安装脚本
+### 方式二：直接运行安装脚本
 
-需要 Node ≥ 18，且已安装 CodeBuddy CLI。
+需要 Node ≥ 18，且已安装 `@tencent-ai/codebuddy-code`。
 
 ```bash
 git clone https://github.com/wahaha1024/codebuddy-cli-beautify.git
-node codebuddy-cli-beautify/plugin/scripts/install.mjs
+node codebuddy-cli-beautify/plugin/scripts/install.mjs --preset obsidian --layout hud --style unicode
 ```
-
-安装脚本会：
-
-1. 定位 codebuddy 包（`npm root -g` → `which codebuddy` → 平台常见路径），把 `dist/codebuddy.js` 备份为 `.orig-beautify`，再把 `{name:"dark",colors:{…}}` 整段替换成 obsidian 调色板；
-2. 往 `~/.codebuddy/settings.json` 写入 `theme: "dark"` 和 `statusLine` 命令，首次备份为 `settings.json.bak-beautify`。
-
-**新开一个 codebuddy 会话**生效。
 
 | 参数 | 作用 |
 |---|---|
-| `--dry-run` | 只报告将要做什么，不写入 |
-| `--no-theme` | 只装状态栏 |
-| `--no-statusline` | 只装配色 |
-| `--style nerd\|unicode\|ascii` | 状态栏符号风格（同时写入提示） |
-| `--force` | 已打过补丁也重打（换配色后使用） |
+| `--preset obsidian\|qingci\|warm\|night-blue` | 指定配色预设（写入 `beautify.json`） |
+| `--layout hud\|powerline\|compact` | 指定状态栏布局 |
+| `--style nerd\|unicode\|ascii` | 指定符号风格 |
+| `--dry-run` | 仅预览将要执行的操作，不写入 |
+| `--no-theme` | 只装状态栏，不修改 bundle |
+| `--no-statusline` | 只装配色，不修改 `settings.json` |
+| `--force` | 强制从原始备份重打补丁 |
 
-## 状态栏
+## 配置切换、字体、体检与卸载
 
+```bash
+# 查看当前配置、所有预设与实时预览
+node plugin/scripts/configure.mjs --list
+
+# 切换预设（自动同步重打 dist/codebuddy.js，重启 codebuddy 生效）
+node plugin/scripts/configure.mjs --preset qingci
+
+# 切换布局与符号风格（下一次状态栏刷新即生效）
+node plugin/scripts/configure.mjs --layout powerline --style nerd
+
+# 开关单个 HUD 模块（activity / todos / speed / diff / effort / permission / cost / cache）
+node plugin/scripts/configure.mjs --toggle todos=off --toggle speed=on
+
+# 可选：安装 Maple Mono NF CN 字体（配合 --style nerd）
+node plugin/scripts/setup-font.mjs --check
+node plugin/scripts/setup-font.mjs
+
+# 体检与 3 行 HUD 预览
+node plugin/scripts/status.mjs
+
+# 卸载并还原 dist/codebuddy.js 与 settings.json
+node plugin/scripts/uninstall.mjs
 ```
-◆ DeepSeek-V4.1-Flash  ⌂ projects  ⎇ main *2  ▰▰▰▱▱▱▱▱▱▱ 32%  ↑85.9k ↓549  ⚡ 99.3%  ⚙ 17 Bash  ⏱ 5m45s
-└────── 紫底 ──────┘  └─ 暗底 ─┘  └─ 暗底 ─┘  └─ 暗底 ─┘  └── 暗底 ──┘  └─ 绿 ─┘  └── 灰 ──┘  └── 灰 ──┘
-```
+
+## 环境变量覆盖
+
+优先级：`CODEBUDDY_BEAUTIFY_*` 环境变量 > `~/.codebuddy/beautify.json` > 默认值。
 
 | 环境变量 | 默认 | 说明 |
 |---|---|---|
-| `CODEBUDDY_BEAUTIFY_STYLE` | `unicode` | `nerd` 用 PUA 图标（需 Nerd Font）、`unicode` 用几何符号、`ascii` 纯 ASCII |
-| `CODEBUDDY_BEAUTIFY_POWERLINE` | 开 | 每段独立 ANSI 真彩背景色块；设 `0` 退回单色 `·` 分隔 |
-| `CODEBUDDY_BEAUTIFY_COLOR` | 开 | powerline 关闭时按 obsidian 调色板上色；设 `0` 关闭全部 ANSI |
-| `CODEBUDDY_BEAUTIFY_CTX` | 取 payload | 上下文窗口大小，用于算百分比 |
+| `CODEBUDDY_BEAUTIFY_PRESET` | `obsidian` | `obsidian` / `qingci` / `warm` / `night-blue` |
+| `CODEBUDDY_BEAUTIFY_LAYOUT` | `hud` | `hud` / `powerline` / `compact` |
+| `CODEBUDDY_BEAUTIFY_STYLE` | `unicode` | `nerd` / `unicode` / `ascii` |
+| `CODEBUDDY_BEAUTIFY_POWERLINE` | 未设置 | 兼容 v1.x：`1` 强制 powerline，`0` 退回 compact |
+| `CODEBUDDY_BEAUTIFY_COLOR` | `1` | 设 `0` 关闭全部 ANSI 转义 |
+| `CODEBUDDY_BEAUTIFY_THEME` | 跟随 settings | 强制 `light` 或 `dark` 状态栏配色 |
+| `CODEBUDDY_BEAUTIFY_CTX` | 取 payload / session-meta | 上下文窗口大小 |
+| `CODEBUDDY_BEAUTIFY_WIDTH` | 终端列宽 / 120 | 状态栏最大渲染宽度 |
 
-数据来自 codebuddy 传给 statusLine 的 JSON payload；缺失时回落到 transcript 尾部 96KB 扫描。`git status` 按目录缓存 1.5s，避免高频重绘反复起进程。
+## 已知边界
 
-## 换配色
+- CodeBuddy CLI 的插件 `hooks` 目前仅支持外部命令（`type: "command"`），不支持像 Claude Code 那样加载 `.tsx` 模块拦截内部 TUI 组件树，因此 `oh-my-claude` 的 `mods/ui-themes`（圆角工具卡片/Markdown 折叠）与 `mods/dividers`（思考框/分隔线）暂无法通过官方插件 API 实现。本插件已将可迁移的全部能力（4 套色板、多行 HUD、活动/TODO 追踪、配置热切、字体安装）完整适配到 CodeBuddy。
+- 升级 `@tencent-ai/codebuddy-code` 会覆盖 `dist/codebuddy.js`，重启会话时 `SessionStart` 钩子会自动重新打补丁。
+- 终端需支持 24-bit 真彩，且环境里不要设置 `NO_COLOR`。
 
-调色板在 `plugin/lib/theme.mjs` 的 `OBSIDIAN` 里，改完执行：
+## 目录结构
 
-```bash
-node plugin/scripts/install.mjs --force --no-statusline
-```
-
-`--force` 会先用 `.orig-beautify` 备份还原、再按新调色板重打。
-
-## 体检与卸载
-
-```bash
-node plugin/scripts/status.mjs      # 版本 / 补丁状态 / settings / 渲染预览
-node plugin/scripts/uninstall.mjs   # 还原 bundle 与 settings
-```
-
-## 已知限制
-
-- CodeBuddy 的 `theme` 只接受 6 个枚举值，不支持自定义主题对象，所以配色必须改写 bundle。升级 codebuddy 会覆盖 `dist/codebuddy.js`，重跑 `install.mjs` 即可（脚本幂等；锚点缺失时只提示、不写入）。
-- 状态栏在 **Windows Terminal** 里不渲染（2.180.0 的 TUI 不挂载 StatusLine 组件），在 **Orca 内置终端 / Linux 终端** 里正常。配色在两种终端都生效。
-- 行内代码没有背景色：codebuddy 的 `colors` 里没有行内代码背景键，只有前景色。
-- 终端必须支持真彩，且环境里不能有 `NO_COLOR` —— 它会让 codebuddy 走全空主题，看起来像"补丁没生效"。
-- 状态栏命令用安装时的 `process.execPath`，换 Node 版本后重跑安装。
-
-## 原理
-
-- **配色**：锚点 `{name:"dark",colors:{` … `}},eh={name:"light-colorblind"`，整段 JSON 被替换成由 `buildDarkTheme(OBSIDIAN)` 生成的对象；`MARK` 指纹用 logo 色 `"logo":{"edge":"#9d7aff"` 判断是否已打补丁。
-- **状态栏**：`settings.json` 的 `statusLine.command` 指向 `lib/statusbar.cjs`，codebuddy 每轮把 payload 从 stdin 传入，脚本输出一行文本（含 ANSI 转义）。
-
-## 目录
-
-```
-.codebuddy-plugin/marketplace.json   # 本地市场定义
+```text
+.codebuddy-plugin/marketplace.json   # 插件市场清单
 plugin/
-  .codebuddy-plugin/plugin.json
-  lib/locate.mjs                     # 定位 codebuddy 包与 settings
-  lib/theme.mjs                      # obsidian 调色板 + 49 键映射 + 补丁/还原
-  lib/statusbar.cjs                  # 状态栏渲染（statusLine 入口）
-  scripts/{install,uninstall,status}.mjs
-docs/statusline.png
+  .codebuddy-plugin/plugin.json      # 插件元数据
+  hooks/hooks.json                   # SessionStart 自动自愈钩子
+  lib/
+    palettes.cjs                     # 4 套统一色板（主题 + HUD + Powerline）
+    config.mjs                       # ~/.codebuddy/beautify.json 读写
+    locate.mjs                       # 跨平台定位 codebuddy 包与 settings
+    theme.mjs                        # 6 主题补丁 / 预设切换 / 还原
+    statusbar.cjs                    # 多行 HUD / Powerline 状态栏渲染引擎
+  scripts/
+    install.mjs                      # 一键安装
+    configure.mjs                    # 预设/布局/模块热切换
+    ensure.mjs                       # SessionStart 钩子入口
+    status.mjs                       # 体检与预览
+    setup-font.mjs                   # Maple Mono NF CN 字体安装
+    uninstall.mjs                    # 卸载还原
+  skills/beautify/SKILL.md           # CodeBuddy 技能说明
+tests/run.mjs                        # 自动化测试套件
 ```
 
 ## License

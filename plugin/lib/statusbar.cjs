@@ -2,20 +2,18 @@
 'use strict';
 
 /*
- * statusbar — 仿 omp statusLine（preset: nerd）的单行状态栏
+ * statusbar v2 — 移植 oh-my-claude OMP 风格的多行 HUD / Powerline 状态栏
+ *
+ * 支持 3 种布局（适配 CodeBuddy StatusLine 原生 maxLines=3）：
+ *   - hud       : 1~3 行 OMP 逐字段真彩 HUD（第1行会话/上下文/Git/速率/耗时，第2行活跃工具/子代理，第3行 TODO 进度）
+ *   - powerline : 经典单行多色 Powerline 色块（兼容 v1.x）
+ *   - compact   : 单行 OMP 逐字段真彩（不显示活动行与 TODO 行）
  *
  * 两种输入：
  *   1. statusLine 模式：stdin 收 codebuddy 的 Status payload（含 transcript_path）
- *   2. 调试模式：node statusbar.js <transcript.jsonl>
+ *   2. 调试模式：node statusbar.cjs <transcript.jsonl>
  *
- * 输出（段序对齐 omp statusLine：model · path · git · context · spend）：
- *   ◆ GLM-5.3-Flash · sbtest · ⎇ main *2 · ▰▰▰▱▱▱▱▱▱▱ 32% · ↑85.9k ↓549 · ⚡ 99.3% · ⚙ 17 Bash · ⏱ 5m45s
- *
- * 环境变量（全部可选）：
- *   CODEBUDDY_BEAUTIFY_CTX    上下文窗口大小（默认取 payload，其次 272000）
- *   CODEBUDDY_BEAUTIFY_STYLE  nerd | unicode | ascii（默认 unicode）
- *   CODEBUDDY_BEAUTIFY_COLOR  1 开启 ANSI 真彩（默认 0）
- *   CODEBUDDY_BEAUTIFY_THEME  覆盖主题（dark | light，默认读 settings.json）
+ * 配置优先级：环境变量 CODEBUDDY_BEAUTIFY_* > ~/.codebuddy/beautify.json > 默认值
  */
 
 const fs = require('fs');
@@ -23,62 +21,59 @@ const path = require('path');
 const os = require('os');
 const crypto = require('crypto');
 const { spawnSync } = require('child_process');
+const { resolvePreset } = require('./palettes.cjs');
 
-const TAIL_BYTES = 96 * 1024;
+const TAIL_BYTES = 192 * 1024;
 const GIT_TTL_MS = 1500;
+const RESET = '\x1b[0m';
+const BOLD = '\x1b[1m';
 
 const SYMBOLS = {
   nerd: {
     model: '\uF085', dir: '\uF07B', git: '\uE0A0', bar: ['\u2588', '\u2591'],
     in: '\uF062', out: '\uF063', cache: '\uF0E7', tools: '\uF0AD', time: '\uF017',
-    sep: '  ',
+    run: '\u25D0', done: '\u2713', agent: '\u25C8', todo: '\u25B8', speed: '\u26A1',
+    sep: ' \u2502 ',
   },
   unicode: {
     model: '\u25C6', dir: '\u2302', git: '\u2387', bar: ['\u25B0', '\u25B1'],
     in: '\u2191', out: '\u2193', cache: '\u26A1', tools: '\u2699', time: '\u23F1',
+    run: '\u25D0', done: '\u2713', agent: '\u25C8', todo: '\u25B8', speed: '\u21AF',
     sep: ' \u00B7 ',
   },
   ascii: {
     model: '>', dir: '~', git: 'git:', bar: ['#', '-'],
     in: '^', out: 'v', cache: '%', tools: 'x', time: 't',
+    run: '*', done: '+', agent: '@', todo: '->', speed: 'r:',
     sep: ' | ',
   },
 };
 
-// 状态栏配色分深浅两套，亮色主题下用深色文字和高对比深紫，避免白底看不清。
-const STATUS_HEX = {
-  dark: {
-    accent: '#c45a3a', text: '#cac5bd', muted: '#5a524b', dim: '#4a433d',
-    success: '#6a9a6a', warn: '#d97651', info: '#6f8fae',
-  },
-  light: {
-    accent: '#6a3fb0', text: '#1f2328', muted: '#57606a', dim: '#8b949e',
-    success: '#1a7f37', warn: '#9a6700', info: '#0b62b3',
-  },
+const DEFAULT_CFG = {
+  preset: 'obsidian',
+  layout: 'hud',
+  style: 'unicode',
+  showActivity: true,
+  showTodos: true,
+  showSpeed: true,
+  showDiff: true,
+  showEffort: true,
+  showPermission: true,
+  showCost: true,
+  showCache: true,
 };
 
-const POWERLINE_HEX = {
-  dark: {
-    bg: { accent: '#9d7aff', a: '#343a52', b: '#2a2f45' },
-    fg: {
-      onAccent: '#1a1b26', text: '#c0caf5', muted: '#565f89',
-      success: '#9ece6a', warn: '#e0af68', info: '#7aa2f7', accent: '#9d7aff',
-    },
-  },
-  light: {
-    bg: { accent: '#6a3fb0', a: '#eceff6', b: '#e3e7f0' },
-    fg: {
-      onAccent: '#ffffff', text: '#1f2328', muted: '#57606a',
-      success: '#1a7f37', warn: '#9a6700', info: '#0b62b3', accent: '#6a3fb0',
-    },
-  },
-};
-
-const RESET = '\x1b[0m';
+function codebuddyDir() {
+  return process.env.CODEBUDDY_CONFIG_DIR || path.join(os.homedir(), '.codebuddy');
+}
 
 function channels(hex) {
-  const h = hex.replace('#', '');
-  return [parseInt(h.slice(0, 2), 16), parseInt(h.slice(2, 4), 16), parseInt(h.slice(4, 6), 16)];
+  const h = String(hex || '#ffffff').replace('#', '');
+  return [
+    parseInt(h.slice(0, 2), 16) || 0,
+    parseInt(h.slice(2, 4), 16) || 0,
+    parseInt(h.slice(4, 6), 16) || 0,
+  ];
 }
 
 function fg(hex) {
@@ -91,52 +86,63 @@ function bg(hex) {
   return `\x1b[48;2;${r};${g};${b}m`;
 }
 
-function buildEsc(hexMap) {
-  const out = { reset: RESET };
-  for (const k of Object.keys(hexMap)) out[k] = fg(hexMap[k]);
-  return out;
+function colorEnabled() {
+  if (process.env.NO_COLOR !== undefined && process.env.NO_COLOR !== '') return false;
+  if (process.env.CODEBUDDY_BEAUTIFY_COLOR === '0') return false;
+  return true;
 }
 
-function buildPowerline(hexMap) {
-  const out = { bg: {}, fg: {} };
-  for (const k of Object.keys(hexMap.bg)) out.bg[k] = bg(hexMap.bg[k]);
-  for (const k of Object.keys(hexMap.fg)) out.fg[k] = fg(hexMap.fg[k]);
-  return out;
+function paint(text, hex, bold = false) {
+  if (!text) return '';
+  if (!colorEnabled() || !hex) return text;
+  return (bold ? BOLD : '') + fg(hex) + text + RESET;
 }
 
-const ESC = {
-  dark: buildEsc(STATUS_HEX.dark),
-  light: buildEsc(STATUS_HEX.light),
-};
-const POWERLINE = {
-  dark: buildPowerline(POWERLINE_HEX.dark),
-  light: buildPowerline(POWERLINE_HEX.light),
-};
+// 按 mtime 缓存 settings.json 与 beautify.json，避免高频调用重复解析
+let settingsCache = { mtime: -1, mode: 'dark', effort: '' };
+function readSettingsMeta() {
+  try {
+    const p = path.join(codebuddyDir(), 'settings.json');
+    const st = fs.statSync(p);
+    if (st.mtimeMs !== settingsCache.mtime) {
+      let data = {};
+      try { data = JSON.parse(fs.readFileSync(p, 'utf8')); } catch { data = {}; }
+      const theme = String(data.theme || 'dark');
+      settingsCache = {
+        mtime: st.mtimeMs,
+        mode: theme.startsWith('light') ? 'light' : 'dark',
+        effort: typeof data.reasoningEffort === 'string' ? data.reasoningEffort : '',
+      };
+    }
+  } catch { /* 使用缓存或默认值 */ }
+  return settingsCache;
+}
 
-// statusLine 每几百毫秒调用一次，settings 按 mtime 缓存，主题切换后立即跟上。
-let themeCache = { mtime: -1, mode: 'dark' };
+let cfgCache = { mtime: -1, cfg: { ...DEFAULT_CFG } };
+function readBeautifyConfig() {
+  try {
+    const p = path.join(codebuddyDir(), 'beautify.json');
+    const st = fs.statSync(p);
+    if (st.mtimeMs !== cfgCache.mtime) {
+      let data = {};
+      try { data = JSON.parse(fs.readFileSync(p, 'utf8')); } catch { data = {}; }
+      cfgCache = { mtime: st.mtimeMs, cfg: { ...DEFAULT_CFG, ...data } };
+    }
+  } catch { /* 使用默认配置 */ }
+  const cfg = { ...cfgCache.cfg };
+  if (process.env.CODEBUDDY_BEAUTIFY_PRESET) cfg.preset = process.env.CODEBUDDY_BEAUTIFY_PRESET.toLowerCase();
+  if (process.env.CODEBUDDY_BEAUTIFY_LAYOUT) cfg.layout = process.env.CODEBUDDY_BEAUTIFY_LAYOUT.toLowerCase();
+  if (process.env.CODEBUDDY_BEAUTIFY_STYLE) cfg.style = process.env.CODEBUDDY_BEAUTIFY_STYLE.toLowerCase();
+  if (process.env.CODEBUDDY_BEAUTIFY_POWERLINE === '1') cfg.layout = 'powerline';
+  if (process.env.CODEBUDDY_BEAUTIFY_POWERLINE === '0' && cfg.layout === 'powerline') cfg.layout = 'compact';
+  return cfg;
+}
+
 function activeThemeMode() {
   const override = String(process.env.CODEBUDDY_BEAUTIFY_THEME || '').toLowerCase();
-  if (override === 'light' || override.startsWith('light')) return 'light';
-  if (override === 'dark' || override.startsWith('dark')) return 'dark';
-  try {
-    const p = path.join(os.homedir(), '.codebuddy', 'settings.json');
-    const st = fs.statSync(p);
-    if (st.mtimeMs !== themeCache.mtime) {
-      let theme = 'dark';
-      try { theme = JSON.parse(fs.readFileSync(p, 'utf8')).theme || 'dark'; } catch { /* 用默认 */ }
-      themeCache = { mtime: st.mtimeMs, mode: String(theme).startsWith('light') ? 'light' : 'dark' };
-    }
-    return themeCache.mode;
-  } catch {
-    return themeCache.mode;
-  }
-}
-
-function paint(text, colorName, pal) {
-  if (!process.env.CODEBUDDY_BEAUTIFY_COLOR) return text;
-  const c = pal[colorName];
-  return c ? c + text + pal.reset : text;
+  if (override.startsWith('light')) return 'light';
+  if (override.startsWith('dark')) return 'dark';
+  return readSettingsMeta().mode;
 }
 
 function readTailLines(filePath, bytes) {
@@ -149,7 +155,10 @@ function readTailLines(filePath, bytes) {
     const buf = Buffer.alloc(len);
     fs.readSync(fd, buf, 0, len, start);
     let text = buf.toString('utf8');
-    if (start > 0) text = text.slice(text.indexOf('\n') + 1);
+    if (start > 0) {
+      const nl = text.indexOf('\n');
+      text = nl >= 0 ? text.slice(nl + 1) : '';
+    }
     const out = [];
     for (const line of text.split('\n')) {
       const t = line.trim();
@@ -180,19 +189,52 @@ function usageOf(entry) {
   }
   const u = entry && entry.message && entry.message.usage;
   if (u && typeof u.input_tokens === 'number') {
-    return { prompt: u.input_tokens || 0, completion: u.output_tokens || 0, cacheRead: 0 };
+    return {
+      prompt: u.input_tokens || 0,
+      completion: u.output_tokens || 0,
+      cacheRead: u.cache_read_input_tokens || 0,
+    };
   }
   return null;
 }
 
-// 从 transcript 尾部提取本轮活动（工具调用、耗时、最新模型、用量）
+function safeParseArgs(args) {
+  if (!args) return null;
+  if (typeof args === 'object') return args;
+  if (typeof args === 'string') {
+    try { return JSON.parse(args); } catch { return null; }
+  }
+  return null;
+}
+
+function extractToolTarget(name, rawArgs) {
+  const args = safeParseArgs(rawArgs);
+  if (!args || typeof args !== 'object') return '';
+  const cand = args.file_path || args.path || args.filePath || args.pattern || args.description || args.command || args.query || args.url || '';
+  if (!cand || typeof cand !== 'string') return '';
+  const single = cand.replace(/\s+/g, ' ').trim();
+  if (/[/\\]/.test(single) && !single.includes(' ')) {
+    const base = path.basename(single);
+    return base.length <= 24 ? base : base.slice(0, 23) + '…';
+  }
+  return single.length <= 24 ? single : single.slice(0, 23) + '…';
+}
+
+function shortenToolName(name) {
+  if (!name) return '';
+  if (/^mcp__.+__.+$/.test(name)) return name.split('__').pop() || name;
+  return name;
+}
+
+// 从 transcript 尾部提取本轮与会话级活动（运行中工具、已完成计数、子代理、TODO、用量、速率）
 function scanTranscript(transcriptPath) {
   if (!transcriptPath) return null;
   const lines = readTailLines(transcriptPath, TAIL_BYTES);
   if (!lines.length) return null;
 
-  let model = null, cwd = null, usage = null, turnMetrics = null;
+  let model = null, cwd = null, usage = null, turnMetrics = null, ctxSize = 0;
   let lastUserIdx = -1;
+  let todos = null;
 
   for (let i = lines.length - 1; i >= 0; i--) {
     const e = lines[i];
@@ -200,6 +242,9 @@ function scanTranscript(transcriptPath) {
       model = e.providerData.requestModelName || e.providerData.model || null;
     }
     if (cwd === null && typeof e.cwd === 'string' && e.cwd) cwd = e.cwd;
+    if (ctxSize === 0 && e.type === 'session-meta' && typeof e.contextWindow === 'number') {
+      ctxSize = e.contextWindow;
+    }
     if (turnMetrics === null && e.type === 'turn-metrics') turnMetrics = e;
     if (usage === null) usage = usageOf(e);
   }
@@ -209,7 +254,44 @@ function scanTranscript(transcriptPath) {
     if (e.type === 'message' && e.role === 'user') { lastUserIdx = i; break; }
   }
 
+  // 扫描全窗口的 TodoWrite，获取最新的 TODO 列表状态
+  const taskMap = new Map();
+  for (let i = 0; i < lines.length; i++) {
+    const e = lines[i];
+    if (e.type !== 'function_call') continue;
+    const n = (e.name || (e.providerData && e.providerData.name) || '').trim();
+    if (n === 'TodoWrite' || n === 'todo_write') {
+      const a = safeParseArgs(e.arguments);
+      if (a && Array.isArray(a.todos)) {
+        todos = a.todos.map((item) => ({
+          content: String(item.content || item.subject || item.title || '').trim(),
+          status: String(item.status || 'pending').toLowerCase(),
+        })).filter((x) => x.content);
+      }
+    } else if (n === 'TaskCreate') {
+      const a = safeParseArgs(e.arguments);
+      if (a && (a.subject || a.title)) {
+        const id = String(e.callId || taskMap.size + 1);
+        taskMap.set(id, { content: String(a.subject || a.title), status: 'pending' });
+      }
+    } else if (n === 'TaskUpdate') {
+      const a = safeParseArgs(e.arguments);
+      if (a && a.taskId && taskMap.has(String(a.taskId))) {
+        const cur = taskMap.get(String(a.taskId));
+        if (a.status) cur.status = String(a.status).toLowerCase();
+        if (a.subject) cur.content = String(a.subject);
+      }
+    }
+  }
+  if (!todos && taskMap.size > 0) {
+    todos = [...taskMap.values()];
+  }
+
+  // 追踪本轮工具调用与完成状态
+  const callMap = new Map(); // callId -> { name, target, isAgent, status }
+  const completedCounts = new Map();
   let turnOut = 0, turnCalls = 0, turnStart = 0, turnEnd = 0, lastTool = null;
+
   for (let i = lastUserIdx + 1; i < lines.length; i++) {
     const e = lines[i];
     if (typeof e.timestamp === 'number') {
@@ -218,30 +300,68 @@ function scanTranscript(transcriptPath) {
     }
     if (e.type === 'function_call') {
       turnCalls++;
-      const n = (e.name || (e.providerData && e.providerData.name) || '').trim();
-      if (n) lastTool = n;
+      const rawName = (e.name || (e.providerData && e.providerData.name) || '').trim();
+      const name = shortenToolName(rawName);
+      if (name) lastTool = name;
+      const callId = e.callId || e.id || `anon-${i}`;
+      const isAgent = name === 'Agent' || name === 'Task' || name === 'Subagent';
+      callMap.set(callId, {
+        name,
+        target: extractToolTarget(name, e.arguments),
+        isAgent,
+        status: 'running',
+      });
+    } else if (e.type === 'function_call_result' || e.type === 'function_call_output') {
+      const callId = e.callId || e.call_id;
+      if (callId && callMap.has(callId)) {
+        const rec = callMap.get(callId);
+        rec.status = 'done';
+        if (!rec.isAgent && rec.name) {
+          completedCounts.set(rec.name, (completedCounts.get(rec.name) || 0) + 1);
+        }
+      }
     }
     const u = usageOf(e);
     if (u) turnOut += u.completion;
   }
+
   if (lastUserIdx >= 0 && lines[lastUserIdx] && typeof lines[lastUserIdx].timestamp === 'number') {
     turnStart = lines[lastUserIdx].timestamp;
   }
 
+  const runningTools = [];
+  const runningAgents = [];
+  for (const rec of callMap.values()) {
+    if (rec.status !== 'running') continue;
+    if (rec.isAgent) runningAgents.push(rec);
+    else runningTools.push(rec);
+  }
+
+  const durationMs = turnMetrics && turnMetrics.durationMs
+    ? turnMetrics.durationMs
+    : Math.max(0, turnEnd - turnStart);
+  const speed = turnOut > 0 && durationMs >= 500
+    ? (turnOut / (durationMs / 1000))
+    : 0;
+
   return {
     model,
     cwd,
+    ctxSize,
     usage,
     turnCalls,
     lastTool,
+    runningTools,
+    runningAgents,
+    completedTools: [...completedCounts.entries()].sort((a, b) => b[1] - a[1]),
+    todos,
     turnOutput: turnOut,
-    durationMs: turnMetrics && turnMetrics.durationMs
-      ? turnMetrics.durationMs
-      : Math.max(0, turnEnd - turnStart),
+    durationMs,
+    speed,
   };
 }
 
-// statusLine 每几百毫秒调用一次，git 是唯一的外部进程开销：按 cwd 做 1.5s 文件缓存
+// 按 cwd 做 1.5s 文件缓存，解析分支、脏文件数及 ahead/behind
 function gitInfo(cwd) {
   if (!cwd) return null;
   const key = crypto.createHash('md5').update(cwd).digest('hex').slice(0, 10);
@@ -251,7 +371,7 @@ function gitInfo(cwd) {
     if (Date.now() - st.mtimeMs < GIT_TTL_MS) {
       return JSON.parse(fs.readFileSync(cacheFile, 'utf8'));
     }
-  } catch { /* 无缓存或已损坏 */ }
+  } catch { /* 无缓存 */ }
 
   let result = null;
   const r = spawnSync('git', ['-C', cwd, 'status', '--porcelain=v1', '--branch'], {
@@ -259,8 +379,18 @@ function gitInfo(cwd) {
   });
   if (r.status === 0 && r.stdout) {
     const lines = String(r.stdout).split('\n');
-    const m = /^## ([^.\s]+)/.exec(lines[0] || '');
-    if (m) result = { branch: m[1], dirty: lines.slice(1).filter((l) => l.trim()).length };
+    const head = lines[0] || '';
+    const m = /^## ([^.\s]+)/.exec(head);
+    if (m) {
+      const aheadM = /ahead (\d+)/.exec(head);
+      const behindM = /behind (\d+)/.exec(head);
+      result = {
+        branch: m[1],
+        dirty: lines.slice(1).filter((l) => l.trim()).length,
+        ahead: aheadM ? parseInt(aheadM[1], 10) : 0,
+        behind: behindM ? parseInt(behindM[1], 10) : 0,
+      };
+    }
   }
   try { fs.writeFileSync(cacheFile, JSON.stringify(result)); } catch { /* 忽略 */ }
   return result;
@@ -288,68 +418,265 @@ function progressBar(pct, glyphs, width) {
 }
 
 const ANSI_RE = /\x1b\[[0-9;]*m/g;
-
 function stripAnsi(s) {
-  return s.replace(ANSI_RE, '');
+  return String(s || '').replace(ANSI_RE, '');
+}
+
+// 计算可见列宽（CJK 宽字符占 2 列）
+function visibleWidth(s) {
+  const plain = stripAnsi(s);
+  let w = 0;
+  for (const ch of plain) {
+    const cp = ch.codePointAt(0);
+    if (
+      (cp >= 0x1100 && cp <= 0x115F) ||
+      (cp >= 0x2E80 && cp <= 0xA4CF) ||
+      (cp >= 0xAC00 && cp <= 0xD7A3) ||
+      (cp >= 0xF900 && cp <= 0xFAFF) ||
+      (cp >= 0xFE10 && cp <= 0xFE6F) ||
+      (cp >= 0xFF00 && cp <= 0xFF60)
+    ) {
+      w += 2;
+    } else {
+      w += 1;
+    }
+  }
+  return w;
+}
+
+function trimByPriority(segs, maxWidth, sepWidth) {
+  const measure = (arr) => arr.reduce((n, s, i) => n + s.w + (i > 0 ? sepWidth : 0), 0);
+  let kept = segs;
+  while (kept.length > 2 && measure(kept) > maxWidth) {
+    const maxP = Math.max.apply(null, kept.map((s) => s.p));
+    kept = kept.filter((s) => s.p !== maxP);
+  }
+  return kept;
+}
+
+function renderActivityLine(state, g, pal, maxWidth) {
+  const parts = [];
+  const runningTools = (state.runningTools || []).slice(-2);
+  const runningAgents = (state.runningAgents || []).slice(-2);
+  const completed = (state.completedTools || []).slice(0, 4);
+
+  for (const ag of runningAgents) {
+    const target = ag.target ? `: ${ag.target}` : '';
+    parts.push(paint(`${g.agent} ${ag.name}`, pal.agent, true) + paint(target, pal.muted));
+  }
+  for (const t of runningTools) {
+    const target = t.target ? `: ${t.target}` : '';
+    parts.push(paint(g.run, pal.toolRun) + ' ' + paint(t.name, pal.toolName) + paint(target, pal.muted));
+  }
+  for (const [name, count] of completed) {
+    parts.push(paint(g.done, pal.toolDone) + ' ' + paint(name, pal.text) + paint(` ×${count}`, pal.muted));
+  }
+  const extra = (state.completedTools || []).length - completed.length;
+  if (extra > 0) parts.push(paint(`+${extra} more`, pal.muted));
+
+  if (!parts.length) return '';
+  const sep = paint(g.sep, pal.sep);
+  let line = '';
+  for (const part of parts) {
+    const next = line ? line + sep + part : part;
+    if (visibleWidth(next) > maxWidth && line) break;
+    line = next;
+  }
+  return line;
+}
+
+function truncateToWidth(str, maxW) {
+  if (maxW <= 1) return '';
+  if (visibleWidth(str) <= maxW) return str;
+  let out = '';
+  let w = 0;
+  for (const ch of str) {
+    const cw = visibleWidth(ch);
+    if (w + cw > maxW - 1) break;
+    out += ch;
+    w += cw;
+  }
+  return out + '…';
+}
+
+function renderTodoLine(state, g, pal, maxWidth) {
+  const todos = state.todos;
+  if (!Array.isArray(todos) || !todos.length) return '';
+  const total = todos.length;
+  const done = todos.filter((x) => x.status === 'completed' || x.status === 'done').length;
+  const active = todos.find((x) => x.status === 'in_progress' || x.status === 'in-progress')
+    || todos.find((x) => x.status !== 'completed' && x.status !== 'done');
+
+  if (!active || done === total) {
+    return paint(`${g.done} Todos`, pal.toolDone, true) + paint(` (${done}/${total} done)`, pal.muted);
+  }
+  const pct = Math.round((done / total) * 100);
+  const suffix = ` (${done}/${total} · ${pct}%)`;
+  const prefixW = visibleWidth(g.todo) + 1;
+  const budget = Math.max(10, Math.min(48, maxWidth - prefixW - visibleWidth(suffix)));
+  const label = truncateToWidth(active.content, budget);
+  return paint(g.todo, pal.todo, true) + ' ' + paint(label, pal.text) + paint(suffix, pal.muted);
+}
+
+function formatPermBadge(perm) {
+  if (!perm || perm === 'default') return '';
+  const map = {
+    acceptEdits: 'edit',
+    bypassPermissions: 'bypass',
+    dontAsk: 'dontAsk',
+    plan: 'plan',
+    auto: 'auto',
+  };
+  return map[perm] || perm;
 }
 
 function buildParts(state) {
-  const style = String(process.env.CODEBUDDY_BEAUTIFY_STYLE || 'unicode').toLowerCase();
+  const cfg = readBeautifyConfig();
+  const style = cfg.style || 'unicode';
+  const layout = cfg.layout || 'hud';
   const g = SYMBOLS[style] || SYMBOLS.unicode;
   const ctxSize = state.ctxSize || parseInt(process.env.CODEBUDDY_BEAUTIFY_CTX, 10) || 272000;
   const mode = activeThemeMode();
-  const pal = ESC[mode];
-  const pl = POWERLINE[mode];
+  const presetObj = resolvePreset(cfg.preset);
+  const hudPal = presetObj.hud[mode];
+  const plHex = presetObj.powerline[mode];
 
   const prompt = state.prompt || 0;
+  const completion = state.completion || 0;
   const pct = state.usedPercentage != null
     ? Math.min(100, state.usedPercentage)
     : (ctxSize > 0 ? Math.min(100, (prompt / ctxSize) * 100) : 0);
   const hit = prompt > 0 ? ((state.cacheRead || 0) / prompt) * 100 : 0;
   const dir = state.cwd ? (path.basename(state.cwd) || state.cwd) : '';
-  const git = gitInfo(state.cwd);
-
-  // p 越大越先被裁掉；0 是必须保留的核心段
-  const segs = [];
-  const add = (t, c, p, bgKey) => segs.push({ t, c, p, bgKey });
-  if (state.model) add(g.model + ' ' + state.model, 'accent', 0, 'accent');
-  if (dir) add(g.dir + ' ' + dir, 'text', 2);
-  if (git) add(g.git + ' ' + git.branch + (git.dirty ? ' *' + git.dirty : ''), git.dirty ? 'warn' : 'success', 3);
-  add(progressBar(pct, g, 10) + ' ' + pct.toFixed(0) + '%', pct > 85 ? 'warn' : 'info', 0);
-  add(g.in + fmtTokens(prompt) + ' ' + g.out + fmtTokens(state.completion || 0), 'text', 1);
-  if (prompt > 0) add(g.cache + ' ' + hit.toFixed(1) + '%', hit >= 80 ? 'success' : 'muted', 4);
-  if (state.turnCalls) add(g.tools + ' ' + state.turnCalls + (state.lastTool ? ' ' + state.lastTool : ''), 'muted', 5);
-  if (state.durationMs) add(g.time + ' ' + fmtDuration(state.durationMs), 'muted', 6);
-
-  const powerline = process.env.CODEBUDDY_BEAUTIFY_POWERLINE !== '0';
-  const width = parseInt(process.env.CODEBUDDY_BEAUTIFY_WIDTH, 10)
+  const git = state.git !== undefined ? state.git : gitInfo(state.cwd);
+  const effort = state.effort !== undefined ? state.effort : readSettingsMeta().effort;
+  const permBadge = cfg.showPermission ? formatPermBadge(state.permissionMode) : '';
+  const maxWidth = parseInt(process.env.CODEBUDDY_BEAUTIFY_WIDTH, 10)
     || (process.stdout.columns || 0)
-    || 100;
-  const measure = (arr) => arr.reduce((n, s) => n + s.t.length + 2, 0);
-  let kept = segs;
-  while (kept.length > 2 && measure(kept) > width) {
-    const maxP = Math.max.apply(null, kept.map((s) => s.p));
-    kept = kept.filter((s) => s.p !== maxP);
-  }
+    || 120;
 
-  if (powerline) {
+  // 经典单行 Powerline 模式
+  if (layout === 'powerline') {
+    const segs = [];
+    const add = (t, c, p, bgKey) => segs.push({ t, c, p, bgKey, w: visibleWidth(t) + 2 });
+    if (state.model) {
+      const mLabel = g.model + ' ' + state.model + (cfg.showEffort && effort ? ` [${effort}]` : '');
+      add(mLabel, 'accent', 0, 'accent');
+    }
+    if (permBadge) add(permBadge, 'warn', 2);
+    if (dir) add(g.dir + ' ' + dir, 'text', 2);
+    if (git) {
+      let gt = g.git + ' ' + git.branch;
+      if (git.dirty) gt += ' *' + git.dirty;
+      if (git.ahead) gt += ' ↑' + git.ahead;
+      if (git.behind) gt += ' ↓' + git.behind;
+      add(gt, git.dirty ? 'warn' : 'success', 3);
+    }
+    const ctxColor = pct >= 85 ? 'hot' : (pct >= 70 ? 'warn' : 'info');
+    add(progressBar(pct, g, 10) + ' ' + pct.toFixed(0) + '%', ctxColor, 0);
+    add(g.in + fmtTokens(prompt) + ' ' + g.out + fmtTokens(completion), 'text', 1);
+    if (cfg.showCache && prompt > 0) add(g.cache + ' ' + hit.toFixed(1) + '%', hit >= 80 ? 'success' : 'muted', 4);
+    if (cfg.showSpeed && state.speed > 0) add(state.speed.toFixed(1) + 't/s', 'info', 5);
+    if (state.turnCalls) add(g.tools + ' ' + state.turnCalls + (state.lastTool ? ' ' + state.lastTool : ''), 'muted', 6);
+    if (state.durationMs) add(g.time + ' ' + fmtDuration(state.durationMs), 'muted', 7);
+
+    const kept = trimByPriority(segs, maxWidth, 0);
     return kept.map((s, i) => {
       const isAccent = s.bgKey === 'accent';
-      const background = isAccent ? pl.bg.accent : (i % 2 ? pl.bg.a : pl.bg.b);
-      const foreground = isAccent ? pl.fg.onAccent : (pl.fg[s.c] || pl.fg.text);
-      return background + foreground + ' ' + s.t + ' ' + RESET;
+      const bgHex = isAccent ? plHex.bg.accent : (i % 2 ? plHex.bg.a : plHex.bg.b);
+      const fgHex = isAccent ? plHex.fg.onAccent : (plHex.fg[s.c] || plHex.fg.text);
+      if (!colorEnabled()) return ` ${s.t} `;
+      return bg(bgHex) + fg(fgHex) + ' ' + s.t + ' ' + RESET;
     }).join('');
   }
-  if (process.env.CODEBUDDY_BEAUTIFY_MD === '1') {
-    return kept.map((s) => '`' + s.t + '`').join(' ');
+
+  // OMP 逐字段真彩 HUD（hud / compact）
+  const segs = [];
+  const addHud = (rendered, p) => {
+    if (!rendered) return;
+    segs.push({ rendered, p, w: visibleWidth(rendered) });
+  };
+
+  // 1. Model + effort + permission + vim
+  if (state.model) {
+    let m = paint(`${g.model} ${state.model}`, hudPal.model, true);
+    if (cfg.showEffort && effort) m += ' ' + paint(`[${effort}]`, hudPal.effort);
+    if (permBadge) m += ' ' + paint(`(${permBadge})`, hudPal.perm);
+    if (state.vimMode) m += ' ' + paint(`[${state.vimMode}]`, hudPal.muted);
+    addHud(m, 0);
   }
-  return kept.map((s) => paint(s.t, s.c, pal)).join(paint(g.sep, 'dim', pal));
+
+  // 2. Context bar + %
+  const ctxHex = pct >= 85 ? hudPal.ctxHot : (pct >= 70 ? hudPal.ctxWarn : hudPal.ctxOk);
+  const barStr = paint(progressBar(pct, g, 10), ctxHex) + ' ' + paint(`${pct.toFixed(0)}%`, ctxHex, pct >= 85);
+  addHud(barStr, 0);
+
+  // 3. Project dir + Git + Diff
+  if (dir) {
+    let proj = paint(`${g.dir} ${dir}`, hudPal.dir);
+    if (git) {
+      let branchStr = ` ${g.git} ${git.branch}`;
+      if (git.dirty) branchStr += `*${git.dirty}`;
+      if (git.ahead) branchStr += `↑${git.ahead}`;
+      if (git.behind) branchStr += `↓${git.behind}`;
+      proj += paint(branchStr, git.dirty ? hudPal.dirty : hudPal.git);
+    }
+    if (cfg.showDiff && (state.linesAdded || state.linesRemoved)) {
+      proj += ' ' + paint(`+${state.linesAdded || 0}`, hudPal.diffAdd)
+        + paint(`/-${state.linesRemoved || 0}`, hudPal.diffDel);
+    }
+    addHud(proj, 2);
+  }
+
+  // 4. Token breakdown
+  const tokStr = paint(`${g.in}${fmtTokens(prompt)}`, hudPal.input)
+    + ' ' + paint(`${g.out}${fmtTokens(completion)}`, hudPal.output);
+  addHud(tokStr, 1);
+
+  // 5. Cache hit rate
+  if (cfg.showCache && prompt > 0) {
+    addHud(paint(`${g.cache} ${hit.toFixed(1)}%`, hit >= 80 ? hudPal.cacheHit : hudPal.cache), 4);
+  }
+
+  // 6. Output speed
+  if (cfg.showSpeed && state.speed > 0) {
+    addHud(paint(`${state.speed.toFixed(1)} tok/s`, hudPal.speed), 5);
+  }
+
+  // 7. Cost
+  if (cfg.showCost && state.costUsd > 0) {
+    addHud(paint(`$${state.costUsd.toFixed(state.costUsd < 0.01 ? 4 : 2)}`, hudPal.cost), 6);
+  }
+
+  // 8. Duration
+  if (state.durationMs) {
+    addHud(paint(`${g.time} ${fmtDuration(state.durationMs)}`, hudPal.time), 7);
+  }
+
+  const sep = paint(g.sep, hudPal.sep);
+  const sepW = visibleWidth(g.sep);
+  const kept = trimByPriority(segs, maxWidth, sepW);
+  const line1 = kept.map((s) => s.rendered).join(sep);
+
+  if (layout === 'compact') return line1;
+
+  // 多行 HUD（最多 3 行，严格对齐 CodeBuddy maxLines=3）
+  const lines = [line1];
+  if (cfg.showActivity) {
+    const act = renderActivityLine(state, g, hudPal, maxWidth);
+    if (act) lines.push(act);
+  }
+  if (cfg.showTodos) {
+    const todo = renderTodoLine(state, g, hudPal, maxWidth);
+    if (todo) lines.push(todo);
+  }
+  return lines.slice(0, 3).join('\n');
 }
 
-// statusLine 模式：codebuddy 的 Status payload
 function stateFromPayload(payload) {
   const cw = payload.context_window || {};
   const cur = cw.current_usage || {};
+  const cost = payload.cost || {};
   const scan = scanTranscript(payload.transcript_path) || {};
   const cwd = payload.cwd
     || (payload.workspace && payload.workspace.current_dir)
@@ -367,16 +694,23 @@ function stateFromPayload(payload) {
     completion,
     cacheRead,
     usedPercentage: typeof cw.used_percentage === 'number' ? cw.used_percentage : null,
-    ctxSize: cw.context_window_size || 0,
+    ctxSize: cw.context_window_size || scan.ctxSize || 0,
+    permissionMode: payload.permission_mode || 'default',
+    vimMode: payload.vim && payload.vim.mode ? payload.vim.mode : '',
+    costUsd: typeof cost.total_cost_usd === 'number' ? cost.total_cost_usd : 0,
+    linesAdded: typeof cost.total_lines_added === 'number' ? cost.total_lines_added : 0,
+    linesRemoved: typeof cost.total_lines_removed === 'number' ? cost.total_lines_removed : 0,
     turnCalls: scan.turnCalls || 0,
     lastTool: scan.lastTool || null,
-    durationMs: scan.durationMs
-      || (payload.cost && payload.cost.total_duration_ms)
-      || 0,
+    runningTools: scan.runningTools || [],
+    runningAgents: scan.runningAgents || [],
+    completedTools: scan.completedTools || [],
+    todos: scan.todos || null,
+    speed: scan.speed || 0,
+    durationMs: scan.durationMs || cost.total_duration_ms || 0,
   };
 }
 
-// 调试模式：直接读 transcript
 function stateFromTranscript(transcriptPath) {
   const scan = scanTranscript(transcriptPath);
   if (!scan || !scan.usage) return null;
@@ -387,9 +721,19 @@ function stateFromTranscript(transcriptPath) {
     completion: scan.usage.completion,
     cacheRead: scan.usage.cacheRead,
     usedPercentage: null,
-    ctxSize: 0,
+    ctxSize: scan.ctxSize || 0,
+    permissionMode: 'default',
+    vimMode: '',
+    costUsd: 0,
+    linesAdded: 0,
+    linesRemoved: 0,
     turnCalls: scan.turnCalls,
     lastTool: scan.lastTool,
+    runningTools: scan.runningTools,
+    runningAgents: scan.runningAgents,
+    completedTools: scan.completedTools,
+    todos: scan.todos,
+    speed: scan.speed,
     durationMs: scan.durationMs,
   };
 }
@@ -405,33 +749,41 @@ function readStdin(timeoutMs) {
     const chunks = [];
     let done = false;
     const finish = (v) => { if (!done) { done = true; resolve(v); } };
-    const timer = setTimeout(() => finish(''), timeoutMs || 1200);
+    const timer = setTimeout(() => finish(Buffer.concat(chunks).toString('utf8')), timeoutMs);
     process.stdin.on('data', (c) => chunks.push(c));
     process.stdin.on('end', () => { clearTimeout(timer); finish(Buffer.concat(chunks).toString('utf8')); });
     process.stdin.on('error', () => { clearTimeout(timer); finish(''); });
+    process.stdin.resume();
   });
 }
 
 async function main() {
   const arg = process.argv[2];
-  if (arg && arg !== '-') {
-    const line = renderStatusBar(arg);
-    process.stdout.write((line || '(no data)') + '\n');
+  if (arg) {
+    const out = renderStatusBar(arg);
+    if (out) process.stdout.write(out + '\n');
     return;
   }
-  const raw = await readStdin(1200);
-  let payload = null;
-  try { payload = JSON.parse(raw.trim()); } catch { payload = null; }
-  if (!payload) return;
-  const line = buildParts(stateFromPayload(payload));
-  if (line) process.stdout.write(line + '\n');
+  const raw = (await readStdin(600)).trim();
+  if (!raw) return;
+  try {
+    const payload = JSON.parse(raw);
+    const out = buildParts(stateFromPayload(payload));
+    if (out) process.stdout.write(out + '\n');
+  } catch { /* 静默忽略非 JSON 输入 */ }
 }
 
 if (require.main === module) {
-  main().catch(() => { /* 状态栏永不阻塞会话 */ });
+  main().catch(() => {});
 }
 
 module.exports = {
-  buildParts, stateFromPayload, stateFromTranscript, renderStatusBar,
-  scanTranscript, gitInfo, fmtTokens, fmtDuration, activeThemeMode,
+  buildParts,
+  renderStatusBar,
+  scanTranscript,
+  stateFromPayload,
+  stateFromTranscript,
+  stripAnsi,
+  visibleWidth,
+  gitInfo,
 };

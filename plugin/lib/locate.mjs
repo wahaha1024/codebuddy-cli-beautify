@@ -59,8 +59,10 @@ function candidates() {
     out.push(path.join(home, 'AppData', 'Roaming', 'npm', 'node_modules', PKG_NAME));
     out.push(path.join(home, 'AppData', 'Local', 'npm', 'node_modules', PKG_NAME));
   } else {
+    out.push(path.join(home, '.local', 'node', 'lib', 'node_modules', PKG_NAME));
     out.push(path.join(home, '.npm-global', 'lib', 'node_modules', PKG_NAME));
     out.push(path.join(home, '.local', 'lib', 'node_modules', PKG_NAME));
+    out.push('/opt/homebrew/lib/node_modules/' + PKG_NAME);
     out.push('/usr/local/lib/node_modules/' + PKG_NAME);
     out.push('/usr/lib/node_modules/' + PKG_NAME);
     for (const base of ['/www/server/nodejs', '/www/server/node']) {
@@ -83,8 +85,12 @@ export function distPath(pkgRoot) {
   return path.join(pkgRoot, 'dist', 'codebuddy.js');
 }
 
+export function codebuddyDir() {
+  return process.env.CODEBUDDY_CONFIG_DIR || path.join(os.homedir(), '.codebuddy');
+}
+
 export function settingsPath() {
-  return path.join(os.homedir(), '.codebuddy', 'settings.json');
+  return path.join(codebuddyDir(), 'settings.json');
 }
 
 export function readSettings() {

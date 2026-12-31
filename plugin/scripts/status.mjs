@@ -1,11 +1,12 @@
 #!/usr/bin/env node
-// 体检：报告主题补丁、settings 配置，并渲染一次状态栏预览。
+// 体检：报告主题补丁、beautify.json、settings 配置，并渲染一次多行 HUD 状态栏预览。
 // 用法: node scripts/status.mjs
 import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { locatePackage, distPath, settingsPath, readSettings } from '../lib/locate.mjs';
-import { inspect } from '../lib/theme.mjs';
+import { inspect, PRESETS } from '../lib/theme.mjs';
+import { readConfig, configPath } from '../lib/config.mjs';
 
 const require = createRequire(import.meta.url);
 
@@ -13,18 +14,34 @@ function main() {
   const pkg = locatePackage();
   const version = JSON.parse(fs.readFileSync(path.join(pkg, 'package.json'), 'utf8')).version;
   const dist = distPath(pkg);
-  const info = inspect(dist);
+  const cfg = readConfig();
+  const info = inspect(dist, cfg.preset);
   const settings = readSettings();
   const sl = settings.statusLine || {};
+  const presetMeta = PRESETS[cfg.preset] || PRESETS.obsidian;
+
+  const toggleFlags = [
+    ['activity', cfg.showActivity],
+    ['todos', cfg.showTodos],
+    ['speed', cfg.showSpeed],
+    ['diff', cfg.showDiff],
+    ['effort', cfg.showEffort],
+    ['perm', cfg.showPermission],
+    ['cost', cfg.showCost],
+    ['cache', cfg.showCache],
+  ].map(([k, v]) => `${k}:${v ? 'on' : 'off'}`).join(' ');
 
   const rows = [
     ['codebuddy', version],
     ['package', pkg],
-    ['dist', `${info.ok ? (info.patched ? '已打补丁' : '未打补丁') : '结构不匹配（' + info.reason + '）'} · ${fs.existsSync(dist) ? fs.statSync(dist).size : 0} B`],
+    ['dist', `${info.ok ? (info.patched ? `已打补丁 (${info.preset || cfg.preset})` : `未打补丁${info.preset ? ` (当前: ${info.preset})` : ''}`) : '结构不匹配（' + info.reason + '）'} · ${fs.existsSync(dist) ? fs.statSync(dist).size : 0} B`],
     ['备份', info.ok && info.hasBackup ? path.basename(info.backup) : '无'],
     ['主题配色', info.ok
       ? `${info.patchedCount}/${info.total}  ` + Object.entries(info.themes).map(([k, v]) => `${k}${v ? '✓' : '✗'}`).join(' ')
       : '(未检测)'],
+    ['预设配置', `${presetMeta.label} (${cfg.preset}) · layout=${cfg.layout} · style=${cfg.style}`],
+    ['模块开关', toggleFlags],
+    ['beautify', configPath()],
     ['theme', settings.theme || '(默认)'],
     ['statusLine', sl.command ? `${sl.command}${sl.padding !== undefined ? '  padding=' + sl.padding : ''}` : '(未配置)'],
     ['settings', settingsPath()],
@@ -32,9 +49,9 @@ function main() {
   ];
   for (const [k, v] of rows) process.stdout.write(`${k.padEnd(11)}${v}\n`);
 
-  // 预览：用一条合成 payload 走一遍渲染，确认状态栏可产出
+  // 预览：用一条完整合成 payload 走一遍渲染，展示多行 HUD 效果
   const { buildParts } = require('../lib/statusbar.cjs');
-  process.stdout.write('\n预览\n  ' + buildParts({
+  const preview = buildParts({
     model: 'GLM-5.3-Flash',
     cwd: process.cwd(),
     prompt: 85900,
@@ -42,10 +59,29 @@ function main() {
     cacheRead: 85000,
     usedPercentage: 32,
     ctxSize: 272000,
+    effort: 'max',
+    permissionMode: 'acceptEdits',
+    linesAdded: 128,
+    linesRemoved: 24,
+    speed: 62.4,
+    costUsd: 0.04,
     turnCalls: 17,
     lastTool: 'Bash',
+    runningTools: [{ name: 'Bash', target: 'npm test', isAgent: false, status: 'running' }],
+    runningAgents: [],
+    completedTools: [['Read', 6], ['Edit', 4], ['Grep', 3]],
+    todos: [
+      { content: '迁移 oh-my-claude 配色与多行 HUD', status: 'completed' },
+      { content: '验证 CodeBuddy CLI 2.192 兼容性', status: 'in_progress' },
+      { content: '推送发布 v2.0.0', status: 'pending' },
+    ],
     durationMs: 345000,
-  }) + '\n');
+  });
+
+  process.stdout.write('\n预览\n');
+  for (const line of preview.split('\n')) {
+    process.stdout.write('  ' + line + '\n');
+  }
 }
 
 try {
