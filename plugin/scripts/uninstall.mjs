@@ -1,13 +1,15 @@
 #!/usr/bin/env node
-// 卸载：还原 dist/codebuddy.js 并撤销 settings 里的状态栏配置。
-// 用法: node scripts/uninstall.mjs [--dry-run] [--keep-statusline]
+// 卸载：还原 dist/codebuddy.js 并撤销 settings 里的状态栏配置；--purge 可同时删除 beautify.json。
+// 用法: node scripts/uninstall.mjs [--dry-run] [--keep-statusline] [--purge]
 import fs from 'node:fs';
 import { locatePackage, distPath, settingsPath, readSettings, writeSettings } from '../lib/locate.mjs';
 import { revertTheme, inspect } from '../lib/theme.mjs';
+import { configPath } from '../lib/config.mjs';
 
 const argv = process.argv.slice(2);
 const dryRun = argv.includes('--dry-run');
 const keepStatus = argv.includes('--keep-statusline');
+const purge = argv.includes('--purge');
 
 function main() {
   const pkg = locatePackage();
@@ -46,6 +48,16 @@ function main() {
     }
     if (!dryRun) writeSettings(settings);
     out.push(`状态栏   ${dryRun ? '将撤销' : '已撤销'} ${file}`);
+  }
+
+  if (purge) {
+    const cfgFile = configPath();
+    if (fs.existsSync(cfgFile)) {
+      if (!dryRun) fs.rmSync(cfgFile, { force: true });
+      out.push(`配置     ${dryRun ? '将删除' : '已删除'} ${cfgFile}`);
+    } else {
+      out.push(`配置     无需删除（${cfgFile} 不存在）`);
+    }
   }
 
   process.stdout.write(out.join('\n') + '\n');

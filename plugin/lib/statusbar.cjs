@@ -543,14 +543,17 @@ function buildParts(state) {
 
   const prompt = state.prompt || 0;
   const completion = state.completion || 0;
+  const cacheBase = state.cacheBase !== undefined ? state.cacheBase : prompt;
   const pct = state.usedPercentage != null
     ? Math.min(100, state.usedPercentage)
     : (ctxSize > 0 ? Math.min(100, (prompt / ctxSize) * 100) : 0);
-  const hit = prompt > 0 ? ((state.cacheRead || 0) / prompt) * 100 : 0;
+  const hit = cacheBase > 0 ? Math.min(100, ((state.cacheRead || 0) / cacheBase) * 100) : 0;
   const dir = state.cwd ? (path.basename(state.cwd) || state.cwd) : '';
-  const git = state.git !== undefined ? state.git : gitInfo(state.cwd);
+  const git = state.git !== undefined ? state.git : gitInfo(state.projectDir || state.cwd);
   const effort = state.effort !== undefined ? state.effort : readSettingsMeta().effort;
   const permBadge = cfg.showPermission ? formatPermBadge(state.permissionMode) : '';
+  const outputStyle = state.outputStyle && state.outputStyle !== 'default' ? state.outputStyle : '';
+  const exceeds200k = Boolean(state.exceeds200k);
   const maxWidth = parseInt(process.env.CODEBUDDY_BEAUTIFY_WIDTH, 10)
     || (process.stdout.columns || 0)
     || 120;
@@ -564,6 +567,7 @@ function buildParts(state) {
       add(mLabel, 'accent', 0, 'accent');
     }
     if (permBadge) add(permBadge, 'warn', 2);
+    if (outputStyle) add(outputStyle, 'info', 5);
     if (dir) add(g.dir + ' ' + dir, 'text', 2);
     if (git) {
       let gt = g.git + ' ' + git.branch;
@@ -572,10 +576,10 @@ function buildParts(state) {
       if (git.behind) gt += ' ↓' + git.behind;
       add(gt, git.dirty ? 'warn' : 'success', 3);
     }
-    const ctxColor = pct >= 85 ? 'hot' : (pct >= 70 ? 'warn' : 'info');
-    add(progressBar(pct, g, 10) + ' ' + pct.toFixed(0) + '%', ctxColor, 0);
+    const ctxColor = (exceeds200k || pct >= 85) ? 'hot' : (pct >= 70 ? 'warn' : 'info');
+    add(progressBar(pct, g, 10) + ' ' + pct.toFixed(0) + '%' + (exceeds200k ? ' >200k' : ''), ctxColor, 0);
     add(g.in + fmtTokens(prompt) + ' ' + g.out + fmtTokens(completion), 'text', 1);
-    if (cfg.showCache && prompt > 0) add(g.cache + ' ' + hit.toFixed(1) + '%', hit >= 80 ? 'success' : 'muted', 4);
+    if (cfg.showCache && cacheBase > 0) add(g.cache + ' ' + hit.toFixed(1) + '%', hit >= 80 ? 'success' : 'muted', 4);
     if (cfg.showSpeed && state.speed > 0) add(state.speed.toFixed(1) + 't/s', 'info', 5);
     if (state.turnCalls) add(g.tools + ' ' + state.turnCalls + (state.lastTool ? ' ' + state.lastTool : ''), 'muted', 6);
     if (state.durationMs) add(g.time + ' ' + fmtDuration(state.durationMs), 'muted', 7);
@@ -597,18 +601,20 @@ function buildParts(state) {
     segs.push({ rendered, p, w: visibleWidth(rendered) });
   };
 
-  // 1. Model + effort + permission + vim
+  // 1. Model + effort + permission + output_style + vim
   if (state.model) {
     let m = paint(`${g.model} ${state.model}`, hudPal.model, true);
     if (cfg.showEffort && effort) m += ' ' + paint(`[${effort}]`, hudPal.effort);
     if (permBadge) m += ' ' + paint(`(${permBadge})`, hudPal.perm);
+    if (outputStyle) m += ' ' + paint(`{${outputStyle}}`, hudPal.muted);
     if (state.vimMode) m += ' ' + paint(`[${state.vimMode}]`, hudPal.muted);
     addHud(m, 0);
   }
 
-  // 2. Context bar + %
-  const ctxHex = pct >= 85 ? hudPal.ctxHot : (pct >= 70 ? hudPal.ctxWarn : hudPal.ctxOk);
-  const barStr = paint(progressBar(pct, g, 10), ctxHex) + ' ' + paint(`${pct.toFixed(0)}%`, ctxHex, pct >= 85);
+  // 2. Context bar + % (+ >200k alert)
+  const ctxHex = (exceeds200k || pct >= 85) ? hudPal.ctxHot : (pct >= 70 ? hudPal.ctxWarn : hudPal.ctxOk);
+  let barStr = paint(progressBar(pct, g, 10), ctxHex) + ' ' + paint(`${pct.toFixed(0)}%`, ctxHex, exceeds200k || pct >= 85);
+  if (exceeds200k) barStr += ' ' + paint('>200k', hudPal.ctxHot, true);
   addHud(barStr, 0);
 
   // 3. Project dir + Git + Diff
@@ -634,7 +640,7 @@ function buildParts(state) {
   addHud(tokStr, 1);
 
   // 5. Cache hit rate
-  if (cfg.showCache && prompt > 0) {
+  if (cfg.showCache && cacheBase > 0) {
     addHud(paint(`${g.cache} ${hit.toFixed(1)}%`, hit >= 80 ? hudPal.cacheHit : hudPal.cache), 4);
   }
 
@@ -682,19 +688,46 @@ function stateFromPayload(payload) {
     || (payload.workspace && payload.workspace.current_dir)
     || scan.cwd
     || process.cwd();
+  const projectDir = (payload.workspace && payload.workspace.project_dir) || cwd;
 
-  const prompt = cw.total_input_tokens || cur.input_tokens || (scan.usage && scan.usage.prompt) || 0;
+  // 区分单轮 current_usage 口径与整场会话 total_* 累计口径，避免用累计输入做单轮缓存命中率分母
+  const hasCur = typeof cur.input_tokens === 'number' || typeof cur.cache_read_input_tokens === 'number';
+  let turnInput = 0;
+  let cacheRead = 0;
+  let cacheBase = 0;
+
+  if (hasCur) {
+    const curIn = cur.input_tokens || 0;
+    const curRead = cur.cache_read_input_tokens || 0;
+    const curCreate = cur.cache_creation_input_tokens || 0;
+    // Anthropic / CodeBuddy current_usage 中 input_tokens 为非缓存部分，单轮总输入需加上 cache_read 与 cache_creation
+    turnInput = curIn + curRead + curCreate;
+    cacheRead = curRead;
+    cacheBase = turnInput;
+  } else if (scan.usage && scan.usage.prompt > 0) {
+    turnInput = scan.usage.prompt;
+    cacheRead = scan.usage.cacheRead || 0;
+    cacheBase = scan.usage.prompt;
+  }
+
+  const prompt = cw.total_input_tokens || turnInput || 0;
   const completion = cw.total_output_tokens || cur.output_tokens || (scan.usage && scan.usage.completion) || 0;
-  const cacheRead = cur.cache_read_input_tokens || (scan.usage && scan.usage.cacheRead) || 0;
+  const outputStyle = payload.output_style && typeof payload.output_style.name === 'string'
+    ? payload.output_style.name
+    : '';
 
   return {
     model: (payload.model && (payload.model.display_name || payload.model.id)) || scan.model || null,
     cwd,
+    projectDir,
     prompt,
     completion,
     cacheRead,
+    cacheBase,
     usedPercentage: typeof cw.used_percentage === 'number' ? cw.used_percentage : null,
     ctxSize: cw.context_window_size || scan.ctxSize || 0,
+    exceeds200k: Boolean(payload.exceeds_200k_tokens),
+    outputStyle,
     permissionMode: payload.permission_mode || 'default',
     vimMode: payload.vim && payload.vim.mode ? payload.vim.mode : '',
     costUsd: typeof cost.total_cost_usd === 'number' ? cost.total_cost_usd : 0,

@@ -1,6 +1,6 @@
 {
   "name": "codebuddy-cli-beautify",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "description": "4 套预设配色（Obsidian / 青瓷 / 暖炭 / 夜蓝）+ 1~3 行 OMP 风格 HUD / Powerline 状态栏，移植自 oh-my-claude",
   "author": {
     "name": "wahaha1024",

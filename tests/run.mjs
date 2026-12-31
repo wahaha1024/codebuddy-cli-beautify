@@ -251,6 +251,63 @@ test('CLI scripts: configure.mjs --preset/--layout/--toggle/--no-patch works', (
   assert.equal(cfg.showTodos, true);
 });
 
+// 7. Cache hit rate accuracy: current_usage vs session total_input_tokens + native payload fields
+test('statusbar: cache hit rate uses turn current_usage (not cumulative total) & renders output_style / exceeds_200k', () => {
+  const st = stateFromPayload({
+    model: { id: 'kimi-k3.2-flash', display_name: 'Kimi-K3.2-Flash' },
+    cwd: '/tmp/sub',
+    workspace: { current_dir: '/tmp/sub', project_dir: '/tmp' },
+    output_style: { name: 'concise' },
+    exceeds_200k_tokens: true,
+    context_window: {
+      total_input_tokens: 500000,
+      total_output_tokens: 8000,
+      used_percentage: 78,
+      context_window_size: 272000,
+      current_usage: {
+        input_tokens: 1000,
+        output_tokens: 200,
+        cache_creation_input_tokens: 1000,
+        cache_read_input_tokens: 8000,
+      },
+    },
+  });
+  assert.equal(st.projectDir, '/tmp');
+  assert.equal(st.outputStyle, 'concise');
+  assert.equal(st.exceeds200k, true);
+  assert.equal(st.cacheBase, 10000);
+  assert.equal(st.cacheRead, 8000);
+
+  process.env.CODEBUDDY_BEAUTIFY_LAYOUT = 'hud';
+  process.env.CODEBUDDY_BEAUTIFY_WIDTH = '140';
+  const rendered = stripAnsi(buildParts(st));
+  assert.ok(rendered.includes('80.0%'), `expected 80.0% cache hit, got: ${rendered}`);
+  assert.ok(rendered.includes('{concise}'), `expected {concise}, got: ${rendered}`);
+  assert.ok(rendered.includes('>200k'), `expected >200k alert, got: ${rendered}`);
+  delete process.env.CODEBUDDY_BEAUTIFY_LAYOUT;
+  delete process.env.CODEBUDDY_BEAUTIFY_WIDTH;
+});
+
+// 8. Fallback cache hit rate when current_usage is absent (uses transcript scan, not cumulative total)
+test('statusbar: when current_usage missing, cacheBase falls back to transcript scan instead of total_input_tokens', () => {
+  const tf = path.join(tmpCfgDir, 'cache-fallback.jsonl');
+  fs.writeFileSync(tf, JSON.stringify({
+    type: 'message',
+    role: 'assistant',
+    providerData: { rawUsage: { prompt_tokens: 10000, completion_tokens: 100, prompt_cache_hit_tokens: 6000 } },
+  }) + '\n');
+  const st = stateFromPayload({
+    model: { id: 'glm-5.3' },
+    cwd: '/tmp',
+    transcript_path: tf,
+    context_window: { total_input_tokens: 200000, total_output_tokens: 4000, used_percentage: 20, context_window_size: 200000 },
+  });
+  assert.equal(st.cacheBase, 10000);
+  assert.equal(st.cacheRead, 6000);
+  const rendered = stripAnsi(buildParts(st));
+  assert.ok(rendered.includes('60.0%'), `expected 60.0% cache hit, got: ${rendered}`);
+});
+
 // Cleanup
 if (prevCfgDir === undefined) delete process.env.CODEBUDDY_CONFIG_DIR;
 else process.env.CODEBUDDY_CONFIG_DIR = prevCfgDir;
