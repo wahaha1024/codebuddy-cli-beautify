@@ -4,7 +4,7 @@
 
 ![screenshot](docs/statusline.png)
 
-## v2.1.0 升级亮点（移植自 oh-my-claude + 生产级安全加固）
+## v2.1.1 升级亮点（移植自 oh-my-claude + 生产级安全加固）
 
 - **4 套统一配色预设（全 6 个内置主题适配）**：
   - `obsidian`：OMP Obsidian 曜石紫（默认，兼容 v1.x）
@@ -16,7 +16,7 @@
   - `hud`（默认）：第 1 行核心指标（模型 / 思考深度 `[effort]` / 权限徽标 / `{output_style}` 风格 / 上下文进度条与 `>200k` 告警 / 目录 / Git 分支·脏文件·ahead·behind / Diff `+add/-del` / Token / 单轮缓存命中率 / 输出速率 `tok/s` / 费用 / 耗时）；第 2 行实时活跃工具与子代理及已完成工具计数；第 3 行 TODO 进度（支持 `TodoWrite` 与 `TaskCreate`/`TaskUpdate` 真实 ID 映射并过滤 `deleted`）。
   - `powerline`：经典单行多色 Powerline 色块（兼容 v1.x，已补齐 `diff`、`cost`、`output_style` 与 `>200k` 告警）。
   - `compact`：单行 OMP 逐字段真彩。
-- **生产级安全与可靠性加固（v2.1.0）**：
+- **生产级安全与可靠性加固（v2.1.1）**：
   - **JSONC 安全与原子写**：`settings.json` 支持注释/尾逗号，解析失败绝不静默清空；采用排他文件锁 + 临时文件 `rename` 原子替换。
   - **按版本隔离备份与语法校验**：`dist/codebuddy.js` 备份按 CodeBuddy 版本隔离存放在 `~/.codebuddy/beautify-backups/`，杜绝升级后误回灌旧版 bundle；写入前执行 `node --check` 校验语法并原子替换。
   - **卸载不回弹、不劫持自定义 statusLine**：`uninstall.mjs` 写入停用标记防止 `SessionStart` 自动重装；`ensure.mjs` 仅校正本插件旧 cache 路径，并用 `{ suppressOutput: true, systemMessage }` 向用户提示，不污染模型上下文。

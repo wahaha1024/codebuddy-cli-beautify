@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// 自动化测试套件 (v2.1.0)：全面覆盖 palettes / config / JSONC settings 保护 / theme 版本隔离备份与原子写 /
+// 自动化测试套件 (v2.1.1)：全面覆盖 palettes / config / JSONC settings 保护 / theme 版本隔离备份与原子写 /
 // ensure & uninstall 生命周期 / statusbar 多行渲染与指标口径 / git 特殊分支 / TaskCreate-Update / Unicode 安全清洗
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -87,7 +87,7 @@ function makeFakePkg(version = '2.192.0') {
   return { root: dir, dist: path.join(dir, 'dist', 'codebuddy.js') };
 }
 
-process.stdout.write('Running codebuddy-cli-beautify v2.1.0 test suite...\n');
+process.stdout.write('Running codebuddy-cli-beautify v2.1.1 test suite...\n');
 
 const prevCfgDir = process.env.CODEBUDDY_CONFIG_DIR;
 const tmpCfgDir = mkTmp('cb-beautify-test-cfg-');
@@ -471,6 +471,53 @@ try {
     assert.ok(pl.includes('concise'));
     delete process.env.CODEBUDDY_BEAUTIFY_LAYOUT;
     delete process.env.CODEBUDDY_BEAUTIFY_WIDTH;
+  });
+
+  // 12. R1/R4/R5/R6 regressions: >30s active turn duration & cache hit refresh, withStatusline:false self-heal, custom pluginRoot, ✨ width
+  test('R1/R4/R5/R6 regressions: >30s duration refresh, withStatusline=false, custom pluginRoot & ✨ width', () => {
+    assert.equal(visibleWidth('✨'), 2);
+
+    // R5: custom directory name matched via pluginRoot
+    const customRoot = '/Users/test/custom-cb-theme';
+    assert.equal(isOwnStatusLine(`"/usr/local/bin/node" "${customRoot}/lib/statusbar.cjs"`, customRoot), true);
+    assert.equal(isOwnStatusLine('echo other-statusline', customRoot), false);
+
+    // R1: >30s elapsed active turn without new transcript lines must NOT freeze or shrink (both cold scan & warm cache hit)
+    const tf = path.join(tmpCfgDir, 'r1-transcript.jsonl');
+    const t0 = Date.now() - 45000;
+    const rows = [
+      { type: 'message', role: 'user', timestamp: t0, cwd: '/tmp/demo' },
+      { type: 'message', id: 'msg-r1', role: 'assistant', timestamp: t0 + 1000, message: { usage: { input_tokens: 1000, output_tokens: 500, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } } },
+    ];
+    fs.writeFileSync(tf, rows.map((r) => JSON.stringify(r)).join('\n') + '\n');
+    const scanCold = scanTranscript(tf);
+    assert.ok(scanCold.durationMs >= 40000, `cold scan >30s duration should stay >=40s, got ${scanCold.durationMs}`);
+    const scanWarm = scanTranscript(tf);
+    assert.ok(scanWarm.durationMs >= scanCold.durationMs, `warm cache hit should not shrink duration (${scanWarm.durationMs} < ${scanCold.durationMs})`);
+
+    // R4: install --no-statusline persists withStatusline=false, and ensure.mjs respects it on auto-reinstall
+    const pkg = makeFakePkg('2.192.0');
+    const isoCfg = mkTmp('cb-beautify-r4-');
+    const env = { ...process.env, CODEBUDDY_CONFIG_DIR: isoCfg, CODEBUDDY_HOME: pkg.root };
+    fs.writeFileSync(path.join(isoCfg, 'settings.json'), JSON.stringify({ model: 'kimi' }, null, 2));
+
+    const rInst = spawnSync(
+      process.execPath,
+      [path.join(pluginRoot, 'scripts', 'install.mjs'), '--preset', 'qingci', '--no-statusline'],
+      { encoding: 'utf8', env },
+    );
+    assert.equal(rInst.status, 0, rInst.stderr);
+    const cfgSaved = JSON.parse(fs.readFileSync(path.join(isoCfg, 'beautify.json'), 'utf8'));
+    assert.equal(cfgSaved.withStatusline, false);
+    const sAfterInst = JSON.parse(fs.readFileSync(path.join(isoCfg, 'settings.json'), 'utf8'));
+    assert.equal(sAfterInst.statusLine, undefined, '--no-statusline must not write statusLine');
+
+    // Revert dist to simulate upgrade, then run ensure.mjs -> must reinstall theme without writing statusLine
+    fs.writeFileSync(pkg.dist, fakeBundle);
+    const rEns = spawnSync(process.execPath, [path.join(pluginRoot, 'scripts', 'ensure.mjs')], { encoding: 'utf8', env });
+    assert.equal(rEns.status, 0, rEns.stderr);
+    const sAfterEns = JSON.parse(fs.readFileSync(path.join(isoCfg, 'settings.json'), 'utf8'));
+    assert.equal(sAfterEns.statusLine, undefined, 'ensure must preserve withStatusline=false preference');
   });
 } finally {
   if (prevCfgDir === undefined) delete process.env.CODEBUDDY_CONFIG_DIR;
